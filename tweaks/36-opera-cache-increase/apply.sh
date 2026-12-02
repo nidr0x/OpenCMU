@@ -7,4 +7,7 @@
 target="$OPENCMU_ROOT/jci/opera/opera_home/opera.ini"
 
 patch_line_after_once "$target" '[Disk Cache]' 'Enabled=0' 'Enabled=1'
-patch_number "$target" 'Size=2000' '2000' '8000'
+# "Size=" is not unique in opera.ini (Multimedia Stream Size=4096), and the
+# stock value itself vanishes after the first patch, so anchor on the section
+# and probe idempotency with the new value.
+patch_line_after_once "$target" '[Disk Cache]' 'Size=2000' 'Size=8000'

@@ -42,7 +42,7 @@ cp -R "$ROOT_DIR/tweaks" "$PAYLOAD/tweaks"
 make_root "$FAKE"
 
 # Test-only tweaks: one succeeds, one writes a file and then fails.
-mkdir -p "$PAYLOAD/tweaks/60-test" "$PAYLOAD/tweaks/70-fail"
+mkdir -p "$PAYLOAD/tweaks/60-test" "$PAYLOAD/tweaks/70-fail" "$PAYLOAD/tweaks/71-errexit"
 cat > "$PAYLOAD/tweaks/60-test/tweak.env" <<'EOF'
 TWEAK_NAME="Test tweak 60"
 TWEAK_RISK="low"
@@ -70,6 +70,24 @@ die "intentional failure after writing"
 EOF
 cat > "$PAYLOAD/tweaks/70-fail/rollback.sh" <<'EOF'
 rollback_path "$OPENCMU_ROOT/data/opencmu/test-70.txt"
+EOF
+cat > "$PAYLOAD/tweaks/71-errexit/tweak.env" <<'EOF'
+TWEAK_NAME="Test tweak 71"
+TWEAK_RISK="low"
+EOF
+# A bare failing command in the middle of apply.sh. errexit used to be
+# cancelled by the || context around the subshell, so this tweak "succeeded"
+# and kept writing after the failure.
+cat > "$PAYLOAD/tweaks/71-errexit/apply.sh" <<'EOF'
+target="$OPENCMU_ROOT/data/opencmu/test-71.txt"
+record_created "$target"
+backup_file "$target" >/dev/null || die "backup failed"
+printf 'before-failure\n' > "$target"
+false
+printf 'after-failure\n' > "$target"
+EOF
+cat > "$PAYLOAD/tweaks/71-errexit/rollback.sh" <<'EOF'
+rollback_path "$OPENCMU_ROOT/data/opencmu/test-71.txt"
 EOF
 
 run() {
@@ -240,6 +258,17 @@ run5 --apply --rollback >/dev/null
 [ ! -f "$FAKE5/data/opencmu/state/receipt.env" ] || fail "partial rollback left the receipt"
 pass "partial install is journaled and rolled back"
 
+# 11c. A bare failing command inside apply.sh must fail the tweak: errexit
+# used to be cancelled by the || context around the subshell.
+if run5 --apply --tweaks 71-errexit >/dev/null 2>&1; then
+  fail "errexit was ignored inside the apply subshell"
+fi
+[ "$(cat "$FAKE5/data/opencmu/test-71.txt")" = "before-failure" ] ||
+  fail "errexit: apply continued past a failing command"
+run5 --apply --rollback >/dev/null
+[ ! -e "$FAKE5/data/opencmu/test-71.txt" ] || fail "errexit rollback left the file behind"
+pass "errexit holds inside the apply subshell"
+
 # 11b. An empty journal with a non-empty backup is not cleared blindly.
 FAKE6="$TMP/root6"
 make_root "$FAKE6"
@@ -295,6 +324,20 @@ with zipfile.ZipFile(sys.argv[1]) as zf:
     assert "JCI_SW_VER" in versions
 PY
   pass "USB payload, extra-file check, and reproducible .up"
+
+  # A '..' component in the destination must be refused before rm -rf sees
+  # it: "$TMP/guard/../x" would otherwise resolve to a directory outside the
+  # requested destination.
+  mkdir -p "$TMP/guard"
+  if sh "$ROOT_DIR/builder/build-usb.sh" "$TMP/guard/../x" >/dev/null 2>&1; then
+    fail "build-usb accepted a '..' destination"
+  fi
+  [ -d "$TMP/guard" ] || fail "build-usb removed a parent through '..'"
+  if sh "$ROOT_DIR/builder/build-collect.sh" "$TMP/guard/../y" >/dev/null 2>&1; then
+    fail "build-collect accepted a '..' destination"
+  fi
+  [ -d "$TMP/guard" ] || fail "build-collect removed a parent through '..'"
+  pass "builders refuse unsafe destinations"
 fi
 
 # 14. Firmware text patches: apply, idempotency, and rollback.
@@ -343,6 +386,15 @@ cat > "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_NA.js" <<'
 var dict = {
     "BUC-SafetyText" : "Always check your surroundings.",
     "BUC-Other" : "keep me"
+};
+EOF
+
+# A second dictionary carrying the same key: the tweak must patch every file
+# it finds, not only the first one.
+cat > "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_EU.js" <<'EOF'
+var dict = {
+    "BUC-SafetyText" : "Look around before reversing.",
+    "BUC-Other" : "keep me too"
 };
 EOF
 
@@ -426,8 +478,8 @@ carplayApp.prototype._SendCPSessionStateMsgHandler = function (msg) {
 EOF
 
 # Shaped like the stock Service Manager config: one <service> block per unit,
-# attributes on the opening line. jcixm is deliberately absent to exercise the
-# regional-difference path.
+# attributes on the opening line. Every service the plan disables must be
+# present: a partial set aborts before writing (see the partial-set test).
 cat > "$FAKE7/jci/sm/sm.conf" <<'EOF'
 <service_manager>
   <service name="jciSXMS" autorun="yes" retry_count="0">
@@ -441,6 +493,9 @@ cat > "$FAKE7/jci/sm/sm.conf" <<'EOF'
   </service>
   <service name="jcixmad" autorun="yes" retry_count="0">
     <path>/jci/svc/jcixmad.so</path>
+  </service>
+  <service name="jcixm" autorun="yes" retry_count="0">
+    <path>/jci/svc/jcixm.so</path>
   </service>
   <service name="blm_ira_pandora" autorun="yes" retry_count="0">
     <path>/jci/svc/pandora.so</path>
@@ -478,7 +533,7 @@ run7() {
 
 PLAN="30-no-disclaimer 31-no-reverse-warning 32-shorter-delay 33-no-gracenote-text 34-bigger-album-art 35-usb-audio-mod 36-opera-cache-increase 37-mute-pause 40-menu-loop 41-list-loop 42-no-beeps 43-touch-while-driving 44-track-notification 45-carplay-autoforeground 46-disable-siriusxm 47-disable-pandora 48-disable-stitcher 49-disable-internet-radio-servers 50-disable-aha"
 run7 --apply --experimental --tweaks "$PLAN" >/dev/null 2>"$TMP/warn7"
-grep -qF 'MISSING jcixm' "$TMP/warn7" || fail "disable-siriusxm: absent service not reported"
+! grep -qF 'MISSING' "$TMP/warn7" || fail "disable-siriusxm: a requested service is missing from the fixture"
 
 SYS="$FAKE7/jci/gui/apps/system/js/systemApp.js"
 grep -qF 'this._noMoreDisclaimer.bind(this)' "$SYS" || fail "no-disclaimer: binding not replaced"
@@ -490,6 +545,10 @@ grep -qF '"BUC-SafetyText" : " "' "$FAKE7/jci/gui/resources/js/backupparking/bac
   fail "no-reverse-warning: value not blanked"
 grep -qF '"BUC-Other" : "keep me"' "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_NA.js" ||
   fail "no-reverse-warning: unrelated entry changed"
+grep -qF '"BUC-SafetyText" : " "' "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_EU.js" ||
+  fail "no-reverse-warning: second dictionary not blanked"
+grep -qF '"BUC-Other" : "keep me too"' "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_EU.js" ||
+  fail "no-reverse-warning: unrelated entry in second dictionary changed"
 
 grep -qF 'autoscrollTier1Timeout :                150,' "$FAKE7/jci/gui/common/controls/List2/js/List2Ctrl.js" ||
   fail "shorter-delay: tier1 timeout not shortened"
@@ -523,6 +582,8 @@ grep -qF 'index = this._coins.length - 1; // opencmu:menu-loop' "$MENU" ||
   fail "menu-loop: left edge not wrapped"
 grep -qF 'if (index > this._coins.length - 1) // opencmu:menu-loop' "$MENU" ||
   fail "menu-loop: right edge not wrapped"
+grep -qF 'index = 0; // opencmu:menu-loop' "$MENU" ||
+  fail "menu-loop: right edge body not wrapped"
 
 COMMON="$FAKE7/jci/gui/common/js/Common.js"
 [ "$(grep -cF 'opencmu:list-loop' "$FAKE7/jci/gui/common/controls/List2/js/List2Ctrl.js")" = "1" ] ||
@@ -545,7 +606,7 @@ grep -qF 'text2 : msg.params.payload.title,' "$FAKE7/jci/gui/apps/btaudio/js/bta
   fail "carplay-autoforeground: block not appended once"
 
 SM="$FAKE7/jci/sm/sm.conf"
-[ "$(grep -cF 'autorun="no"' "$SM")" = "9" ] || fail "disable-*: wrong number of services switched off"
+[ "$(grep -cF 'autorun="no"' "$SM")" = "10" ] || fail "disable-*: wrong number of services switched off"
 grep -qF '<service name="jcidvd" autorun="yes"' "$SM" || fail "disable-*: untouched service was modified"
 [ "$(grep -cF 'value="stage_ir"' "$SM")" = "3" ] || fail "disable-aha: stage waits not rewired"
 [ "$(grep -cF 'value="blm_ira_aha"' "$SM")" = "0" ] || fail "disable-aha: stage still waits on Aha"
@@ -558,6 +619,8 @@ grep -qF 'autoscrollTier1Timeout :                1500,' "$FAKE7/jci/gui/common/
   fail "rollback: list delay not restored"
 grep -qF '"BUC-SafetyText" : "Always check your surroundings."' "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_NA.js" ||
   fail "rollback: reverse warning not restored"
+grep -qF '"BUC-SafetyText" : "Look around before reversing."' "$FAKE7/jci/gui/resources/js/backupparking/backupparkingAppDict_EU.js" ||
+  fail "rollback: second dictionary not restored"
 [ "$(grep -cF 'setDetailLine3({detailTextId: "Gracenote"});' "$FAKE7/jci/gui/apps/usbaudio/js/usbaudioApp.js")" = "3" ] ||
   fail "rollback: gracenote call sites not restored"
 grep -qF 'Enabled=0' "$FAKE7/jci/opera/opera_home/opera.ini" ||
@@ -596,10 +659,10 @@ grep -qF 'text2 : msg.params.payload.title,' "$FAKE7/jci/gui/apps/usbaudio/js/us
 pass "single-tweak rollbacks restore their own file"
 
 # 14c. Re-applying must not duplicate the appended blocks.
-run7 --apply --experimental --tweaks "34-bigger-album-art 35-usb-audio-mod 41-list-loop 42-no-beeps 45-carplay-autoforeground" >/dev/null
+run7 --apply --experimental --tweaks "34-bigger-album-art 35-usb-audio-mod 40-menu-loop 41-list-loop 42-no-beeps 45-carplay-autoforeground" >/dev/null
 rm -f "$FAKE7/data/opencmu/state/receipt.env" "$FAKE7/data/opencmu/state/receipt.json"
 : > "$FAKE7/data/opencmu/state/installed.list"
-run7 --apply --experimental --tweaks "34-bigger-album-art 35-usb-audio-mod 41-list-loop 42-no-beeps 45-carplay-autoforeground" >/dev/null
+run7 --apply --experimental --tweaks "34-bigger-album-art 35-usb-audio-mod 40-menu-loop 41-list-loop 42-no-beeps 45-carplay-autoforeground" >/dev/null
 [ "$(grep -cF 'opencmu:bigger-album-art' "$FAKE7/jci/gui/common/controls/NowPlaying4/css/NowPlaying4Ctrl.css")" = "1" ] ||
   fail "bigger-album-art duplicated on re-apply"
 [ "$(grep -cF 'opencmu:list-loop' "$FAKE7/jci/gui/common/controls/List2/js/List2Ctrl.js")" = "1" ] ||
@@ -611,7 +674,24 @@ run7 --apply --experimental --tweaks "34-bigger-album-art 35-usb-audio-mod 41-li
   fail "no-beeps renamed twice on re-apply"
 [ "$(grep -cF 'opencmu:usb-audio-mod' "$FAKE7/jci/gui/common/controls/Ump3/css/Ump3Ctrl.css")" = "1" ] ||
   fail "usb-audio-mod duplicated on re-apply"
+[ "$(grep -cF 'opencmu:menu-loop' "$MENU")" = "3" ] ||
+  fail "menu-loop duplicated or incomplete on re-apply"
 pass "text patches are idempotent"
+
+# 14c2. The Opera cache tweak must survive a re-apply: its old patch_number
+# key was the stock value itself, which vanishes after the first patch, so
+# the second run used to die instead of skipping.
+rm -f "$FAKE7/data/opencmu/state/receipt.env" "$FAKE7/data/opencmu/state/receipt.json"
+: > "$FAKE7/data/opencmu/state/installed.list"
+run7 --apply --experimental --tweaks 36-opera-cache-increase >/dev/null
+grep -qF 'Size=8000' "$FAKE7/jci/opera/opera_home/opera.ini" ||
+  fail "opera-cache: first apply did not raise the size"
+rm -f "$FAKE7/data/opencmu/state/receipt.env" "$FAKE7/data/opencmu/state/receipt.json"
+: > "$FAKE7/data/opencmu/state/installed.list"
+run7 --apply --experimental --tweaks 36-opera-cache-increase >/dev/null
+[ "$(grep -cF 'Size=8000' "$FAKE7/jci/opera/opera_home/opera.ini")" = "1" ] ||
+  fail "opera-cache: size duplicated or lost on re-apply"
+pass "opera cache increase is idempotent"
 
 # 14d. A missing anchor aborts before writing anything.
 FAKE8="$TMP/root8"
@@ -663,8 +743,9 @@ fi
 [ "$(hash "$SM9")" = "$SM9BEFORE" ] || fail "failed Aha patch still wrote sm.conf"
 pass "service patches abort before writing"
 
-# 14f. Boot and runtime tweaks: WebSockets, DLT, tranlogo, CPU affinity,
-# and the config-driven off-board service.
+# 14f. Boot and runtime tweaks: WebSockets, DLT, CPU affinity, and the
+# config-driven off-board service. tranlogo ships autorun="no" already, the
+# way stock 74.00.324 does.
 FAKE10="$TMP/root10"
 make_root "$FAKE10"
 mkdir -p "$FAKE10/jci/gui/framework/js" "$FAKE10/jci/sm" "$FAKE10/etc" "$FAKE10/jci/scripts"
@@ -700,7 +781,7 @@ EOF
 
 cat > "$FAKE10/jci/sm/sm.conf" <<'EOF'
 <service_manager>
-  <service name="tranlogo" type="process" exit_allowed="yes" ready_flag="/var/run/tranlogo_ready_flag">
+  <service name="tranlogo" type="process" exit_allowed="yes" ready_flag="/var/run/tranlogo_ready_flag" autorun="no">
     <exec>/usr/bin/splashplayer</exec>
   </service>
   <service name="start_wifi" autorun="yes" retry_count="0">
@@ -729,7 +810,7 @@ DUPES_BEFORE=$(grep -cF 'opencmu:' "$SM10" || true)
 
 OPENCMU_OFFBOARD_SERVICE=jciDAB sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" \
   --apply --experimental \
-  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 53-skip-startup-animation 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
+  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
 
 WS="$FAKE10/jci/gui/framework/js/Websockets.js"
 grep -qF 'Websockets.prototype._isStack = function(' "$WS" || fail "websockets: _isStack not exposed"
@@ -739,8 +820,8 @@ DLT="$FAKE10/etc/dlt.conf"
 grep -qF 'SendMessageTime = 0' "$DLT" || fail "dlt: send interval not reduced"
 grep -qF 'SharedMemorySize = 1048576' "$DLT" || fail "dlt: shared memory not reduced"
 
-grep -qF '<service name="tranlogo" type="process" exit_allowed="yes" ready_flag="/var/run/tranlogo_ready_flag" autorun="no">' "$SM10" ||
-  fail "skip-startup-animation: tranlogo not disabled"
+[ "$(grep -cF 'autorun="no"' "$SM10")" = "2" ] ||
+  fail "boot tweaks: wrong number of disabled services (tranlogo ships autorun=\"no\")"
 WF="$FAKE10/jci/scripts/start_wifi.sh"
 grep -qF 'opencmu:earlier-wifi-init' "$WF" || fail "wifi-init: wait loop not inserted"
 [ "$(grep -cF '/sys/class/net/wlan0' "$WF")" = "1" ] || fail "wifi-init: wait loop duplicated"
@@ -764,7 +845,7 @@ sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" --apply --rollback >/
 grep -qF 'function _isStack(' "$WS" || fail "rollback: websockets not restored"
 grep -qF 'SendMessageTime = 500' "$DLT" || fail "rollback: dlt not restored"
 ! grep -qF 'opencmu:earlier-wifi-init' "$WF" || fail "rollback: wifi wait loop left behind"
-! grep -qF 'autorun="no"' "$SM10" || fail "rollback: sm.conf not restored"
+[ "$(grep -cF 'autorun="no"' "$SM10" || true)" = "1" ] || fail "rollback: sm.conf not restored"
 ! grep -qF 'affinity_mask="0x02"' "$SM10" || fail "rollback: affinity left behind"
 pass "boot and runtime tweaks roll back"
 
@@ -772,12 +853,12 @@ pass "boot and runtime tweaks roll back"
 # anything. The receipt is cleared to bypass the guard, not the tweak logic.
 OPENCMU_OFFBOARD_SERVICE=jciDAB sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" \
   --apply --experimental \
-  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 53-skip-startup-animation 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
+  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
 rm -f "$FAKE10/data/opencmu/state/receipt.env" "$FAKE10/data/opencmu/state/receipt.json"
 : > "$FAKE10/data/opencmu/state/installed.list"
 OPENCMU_OFFBOARD_SERVICE=jciDAB sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" \
   --apply --experimental \
-  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 53-skip-startup-animation 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
+  --tweaks "51-fix-websocket-msg-ordering 52-dlt-logging-reduction 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 56-disable-offboard 74-earlier-wifi-init" >/dev/null
 [ "$(grep -cF 'Websockets.prototype._isStack = function(' "$WS")" = "1" ] ||
   fail "websockets duplicated on re-apply"
 [ "$(grep -cF 'SendMessageTime = 0' "$DLT")" = "1" ] || fail "dlt duplicated on re-apply"
@@ -785,6 +866,16 @@ OPENCMU_OFFBOARD_SERVICE=jciDAB sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root
 [ "$(grep -cF 'opencmu:earlier-wifi-init' "$WF")" = "1" ] || fail "wifi wait loop duplicated on re-apply"
 [ "$(grep -cF 'autorun="no"' "$SM10")" = "2" ] || fail "autorun duplicated on re-apply"
 pass "boot and runtime tweaks are idempotent"
+
+# 14f-ter. Tweak 53 must refuse: switching tranlogo off cannot skip the
+# animation on 74.00.324, so reporting success would be a fake.
+rm -f "$FAKE10/data/opencmu/state/receipt.env" "$FAKE10/data/opencmu/state/receipt.json"
+: > "$FAKE10/data/opencmu/state/installed.list"
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" \
+     --apply --experimental --tweaks 53-skip-startup-animation >/dev/null 2>&1; then
+  fail "skip-startup-animation reported success on a no-op"
+fi
+pass "skip-startup-animation refuses instead of faking success"
 
 # 14g. The off-board tweak refuses to guess a service name.
 if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE10" \
@@ -798,9 +889,12 @@ FAKE11="$TMP/root11"
 make_root "$FAKE11"
 mkdir -p "$FAKE11/jci/scripts" "$FAKE11/jci/sm" "$FAKE11/etc" "$FAKE11/data_persist"
 
+# Shaped like stock jci-fw.sh: the brace sits on its own line, so the
+# insertion must land after the "{" and inside the function body.
 cat > "$FAKE11/jci/scripts/jci-fw.sh" <<'EOF'
 #!/bin/sh
-firewall_start() {
+firewall_start()
+{
     log "installing firewall rules one by one"
 }
 firewall_start "$1"
@@ -847,7 +941,7 @@ SHIM11_SUM=$(hash "$SHIM11")
 
 run11() {
   OPENCMU_WCP_RULES="$RULES11" \
-  OPENCMU_FW_ANCHOR='firewall_start() {' \
+  OPENCMU_FW_ANCHOR='firewall_start()' \
   OPENCMU_AATOUCH_SHIM="$SHIM11" \
   OPENCMU_AATOUCH_SHA256="$SHIM11_SUM" \
   sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE11" "$@"
@@ -862,12 +956,15 @@ ST11="$FAKE11/jci/scripts/stage_gap2.sh"
 run11 --apply --experimental \
   --tweaks "57-firewall-iptables-restore 58-install-aatouch 59-enable-aa-touch 60-startup-hook" >/dev/null
 
-grep -qF 'opencmu:firewall-iptables-restore' "$FW11" || fail "firewall: fast path not inserted"
+sed -n '/^{/,/^}$/p' "$FW11" | grep -qF 'opencmu:firewall-iptables-restore' ||
+  fail "firewall: fast path not inserted inside firewall_start"
 cmp -s "$RULES11" "$FAKE11/jci/scripts/jci-fw-wcp.rules" || fail "firewall: ruleset not installed"
 [ -x "$FAKE11/data_persist/oem-aa-mod/libpatch-blmjciaapa.so" ] || fail "aatouch: shim not installed"
 grep -qF 'touch = true' "$FAKE11/data_persist/oem-aa-mod/libpatch.conf" || fail "aatouch: config not written"
-grep -qF '<use_internally>true</use_internally>' "$XML11" || fail "aa-touch: primary block missing"
-grep -qF '<use_internally>false</use_internally>' "$UCP11" || fail "aa-touch: secondary block missing"
+sed -n '/<input_devices>/,/<\/input_devices>/p' "$XML11" | grep -qF '<use_internally>true</use_internally>' ||
+  fail "aa-touch: primary block not inside <input_devices>"
+sed -n '/<input_devices>/,/<\/input_devices>/p' "$UCP11" | grep -qF '<use_internally>false</use_internally>' ||
+  fail "aa-touch: secondary block not inside <input_devices>"
 grep -qF 'reset_board="no"' "$SM11" || fail "aa-touch: reset_board not set"
 grep -qF 'env_name="LD_PRELOAD"' "$SM11" || fail "aa-touch: preload not added"
 grep -qF 'opencmu:boot-hook' "$ST11" || fail "startup-hook: block not appended"
@@ -1047,6 +1144,9 @@ cat > "$FAKE13/jci/sm/sm.conf" <<'EOF'
   <service name="blm_nms_svc" autorun="yes" affinity_mask="0x01" retry_count="0">
     <path>/jci/svc/nms_blm.so</path>
   </service>
+  <service name="jciCARPLAY" autorun="yes" affinity_mask="0x01" retry_count="0">
+    <path>/jci/svc/carplay.so</path>
+  </service>
   <service name="jciCD" autorun="yes" retry_count="0"><path>/jci/svc/cd.so</path></service>
   <service name="jcidvd" autorun="yes" retry_count="0"><path>/jci/svc/dvd.so</path></service>
   <service name="jcitv" autorun="yes" retry_count="0"><path>/jci/svc/tv.so</path></service>
@@ -1076,7 +1176,7 @@ run13() {
   sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE13" "$@"
 }
 
-PLAN13="38-order-audio-sources 47-disable-pandora 48-disable-stitcher 54-wifi-boot-off-busy-core 60-startup-hook 62-disable-touchscreen 63-no-blank-art 64-disable-jcicd 65-disable-dvd 66-disable-tv 67-disable-dab 68-disable-voice 69-disable-traffic 70-disable-diagnostics 71-disable-telematics 72-disable-nav 73-disable-jvmm 74-earlier-wifi-init 75-enable-ssh 76-enable-wifi-client 77-boot-profiler 78-select-bt-audio-first"
+PLAN13="38-order-audio-sources 47-disable-pandora 48-disable-stitcher 54-wifi-boot-off-busy-core 55-carplay-engine-off-busy-core 60-startup-hook 62-disable-touchscreen 63-no-blank-art 64-disable-jcicd 65-disable-dvd 66-disable-tv 67-disable-dab 68-disable-voice 69-disable-traffic 70-disable-diagnostics 71-disable-telematics 72-disable-nav 73-disable-jvmm 74-earlier-wifi-init 75-enable-ssh 76-enable-wifi-client 77-boot-profiler 78-select-bt-audio-first"
 run13 --apply --experimental --tweaks "$PLAN13" >/dev/null
 
 SM13="$FAKE13/jci/sm/sm.conf"
@@ -1100,7 +1200,7 @@ for svc in jciCD jcidvd jcitv jciDAB jciVUI jcitraffic jciTestDiag kapture jciEe
   grep -qF "name=\"$svc\" autorun=\"no\"" "$SM13" || fail "disable batch: $svc not disabled"
 done
 
-[ "$(grep -cF 'affinity_mask="0x02"' "$SM13")" = "3" ] || fail "wifi-core: wrong affinity count"
+[ "$(grep -cF 'affinity_mask="0x02"' "$SM13")" = "4" ] || fail "wifi-core: wrong affinity count"
 grep -qF 'name="start_wifi" autorun="yes" retry_count="0" affinity_mask="0x02"' "$SM13" ||
   fail "wifi-core: start_wifi not pinned"
 grep -qF 'name="NMS_svc" autorun="yes" affinity_mask="0x02" retry_count="0"' "$SM13" ||
@@ -1324,7 +1424,7 @@ rm -f "$FAKE13/data/opencmu/state/receipt.env" "$FAKE13/data/opencmu/state/recei
 : > "$FAKE13/data/opencmu/state/installed.list"
 run13 --apply --experimental --tweaks "$PLAN13" >/dev/null
 [ "$(grep -cF 'autorun="no"' "$SM13")" = "18" ] || fail "disable batch duplicated on re-apply"
-[ "$(grep -cF 'affinity_mask="0x02"' "$SM13")" = "3" ] || fail "wifi-core duplicated on re-apply"
+[ "$(grep -cF 'affinity_mask="0x02"' "$SM13")" = "4" ] || fail "wifi-core duplicated on re-apply"
 [ "$(grep -cF 'opencmu:earlier-wifi-init' "$WF13")" = "1" ] || fail "earlier-wifi-init duplicated"
 [ "$(grep -cF 'opencmu:no-blank-art' "$NP13")" = "1" ] || fail "no-blank-art duplicated"
 [ "$(grep -cF 'opencmu:enable-ssh' "$SSH13")" = "1" ] || fail "enable-ssh duplicated"
@@ -1334,6 +1434,18 @@ run13 --apply --experimental --tweaks "$PLAN13" >/dev/null
   fail "select-bt-audio-first duplicated on re-apply"
 [ "$(wc -l < "$KEYS13" | tr -d ' ')" = "1" ] || fail "enable-ssh: key file grew"
 pass "ScreenTune-parity batch is idempotent"
+
+# 17d. Re-applying 38 with a different order must fail instead of silently
+# keeping the list that is already embedded.
+clean13
+if OPENCMU_AUDIO_ORDER='USB_A,BTAudio' sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" \
+     --root "$FAKE13" --apply --experimental --tweaks 38-order-audio-sources >/dev/null 2>&1; then
+  fail "order-audio-sources: accepted a different order over an installed one"
+fi
+grep -qF 'preferredAudioSourceIds = "BTAudio,USB_A"' "$SY13" ||
+  fail "order-audio-sources: the installed order changed on a refused re-apply"
+clean13
+pass "audio order refuses a conflicting re-apply"
 
 # 17c. Missing anchors and missing services abort without writing.
 FAKE14="$TMP/root14"
@@ -1359,6 +1471,108 @@ for spec in \
   [ "$(hash "$file")" = "$before" ] || fail "$tweak: wrote after a failed check"
 done
 pass "new tweaks abort before writing"
+
+# A service set that is only partially present must abort too: patching only
+# the services it finds would leave sm.conf half-disabled.
+FAKE15="$TMP/root15"
+make_root "$FAKE15"
+mkdir -p "$FAKE15/jci/sm"
+cat > "$FAKE15/jci/sm/sm.conf" <<'EOF'
+<service_manager>
+  <service name="jciSXMS" autorun="yes" retry_count="0">
+    <path>/jci/svc/jciSXMS.so</path>
+  </service>
+</service_manager>
+EOF
+SM15="$FAKE15/jci/sm/sm.conf"
+SM15BEFORE=$(hash "$SM15")
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE15" \
+     --apply --experimental --tweaks 46-disable-siriusxm >/dev/null 2>&1; then
+  fail "partial service set was accepted"
+fi
+[ "$(hash "$SM15")" = "$SM15BEFORE" ] || fail "partial service patch still wrote sm.conf"
+pass "partial service sets abort before writing"
+
+# A10. Receipt safety, the state lock, --root validation, the free-space
+# check, and the empty-literal guards.
+FAKE16="$TMP/root16"
+make_root "$FAKE16"
+# An unsafe firmware string must be rejected before anything is written.
+printf '[Info]\nJCI_SW_VER=74.00.324\\\n' > "$FAKE16/jci/version.ini"
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE16" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'unsafe for JSON' ||
+  fail "unsafe firmware string was not rejected at the receipt"
+[ ! -e "$FAKE16/data/opencmu/state/receipt.env" ] ||
+  fail "unsafe receipt was written"
+
+# The failed run left its lock behind. A live holder must be respected; once
+# it dies, the next run must reclaim the lock.
+mkdir -p "$FAKE16/data/opencmu/state/lock"
+sleep 30 &
+holder=$!
+printf '%s\n' "$holder" > "$FAKE16/data/opencmu/state/lock/pid"
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE16" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'another installer run is active' ||
+  fail "a live lock holder was not respected"
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+
+# df reporting a non-numeric size must abort instead of skipping the check.
+mkdir -p "$TMP/fakedf"
+cat > "$TMP/fakedf/df" <<'EOF'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
+printf 'devfs 1024 512 n/a 50%% /\n'
+EOF
+chmod +x "$TMP/fakedf/df"
+err=$(PATH="$TMP/fakedf:$PATH" sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" \
+  --root "$FAKE16" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'cannot determine free space' ||
+  fail "an unusable df result did not abort the install"
+
+# Clean version, dead lock: the next run must reclaim it, finish, and release
+# the lock on both the apply and the rollback path.
+printf '[Info]\nJCI_SW_VER=74.00.324\n' > "$FAKE16/jci/version.ini"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE16" --apply >/dev/null
+[ -f "$FAKE16/data/opencmu/example-marker.txt" ] ||
+  fail "install did not complete after lock recovery"
+[ ! -e "$FAKE16/data/opencmu/state/lock" ] ||
+  fail "lock not released after a successful apply"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE16" --apply --rollback >/dev/null
+[ ! -e "$FAKE16/data/opencmu/state/lock" ] ||
+  fail "lock not released after a rollback"
+pass "receipt safety, df check, and lock behave"
+
+# --root must reject an empty value and a missing directory.
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'must not be empty' ||
+  fail "an empty --root was accepted"
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$TMP/no-such-root" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'root not found' ||
+  fail "a missing --root was accepted"
+pass "--root rejects empty and missing paths"
+
+# A5. Empty literals and markers must be rejected: awk and grep treat them as
+# "match everything", which used to report a false "already patched".
+printf 'x\n' > "$TMP/empty-lit.txt"
+printf 'block\n' > "$TMP/empty-block.txt"
+err=$(sh -c '
+  . "$1"
+  . "$2"
+  patch_subst "$3" "" "y"
+' sh "$ROOT_DIR/installer/lib/common.sh" "$ROOT_DIR/installer/lib/patch.sh" \
+  "$TMP/empty-lit.txt" 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'OLD must not be empty' ||
+  fail "patch_subst accepted an empty OLD"
+err=$(sh -c '
+  . "$1"
+  . "$2"
+  append_once "$3" "" "$4"
+' sh "$ROOT_DIR/installer/lib/common.sh" "$ROOT_DIR/installer/lib/patch.sh" \
+  "$TMP/empty-lit.txt" "$TMP/empty-block.txt" 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'MARKER must not be empty' ||
+  fail "append_once accepted an empty marker"
+pass "empty literals and markers are rejected"
 
 # 15. Read-only stock collector.
 COLROOT="$TMP/collect/root"

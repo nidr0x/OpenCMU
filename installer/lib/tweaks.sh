@@ -21,12 +21,22 @@ valid_tweak_id() {
   return 0
 }
 
-preflight_tweak() {
+# validate_tweak_files ID -> sets $dir after checking the whole tweak is usable.
+# Used by preflight_tweak and by apply_tweak (including in dry-run), so a
+# payload with a missing script fails the same way in every mode.
+validate_tweak_files() {
   id=$1
   valid_tweak_id "$id" || die "invalid tweak id: $id"
   dir="$OPENCMU_USB/tweaks/$id"
   [ -f "$dir/tweak.env" ] || die "unknown tweak: $id"
   [ -f "$dir/apply.sh" ] || die "tweak has no apply.sh: $id"
+  [ -f "$dir/rollback.sh" ] || die "tweak has no rollback.sh: $id"
+}
+
+preflight_tweak() {
+  validate_tweak_files "$1"
+  id=$1
+  dir="$OPENCMU_USB/tweaks/$id"
 
   . "$dir/tweak.env"
 
@@ -36,11 +46,9 @@ preflight_tweak() {
 }
 
 apply_tweak() {
+  validate_tweak_files "$1"
   id=$1
-  valid_tweak_id "$id" || die "invalid tweak id: $id"
   dir="$OPENCMU_USB/tweaks/$id"
-  [ -f "$dir/tweak.env" ] || die "unknown tweak: $id"
-  [ -f "$dir/apply.sh" ] || die "tweak has no apply.sh: $id"
 
   . "$dir/tweak.env"
 
@@ -59,7 +67,13 @@ apply_tweak() {
 
   log "applying: $id - ${TWEAK_NAME:-$id}"
   printf '%s\n' "$id" >> "$OPENCMU_STATE/installed.list"
-  ( set -eu; . "$dir/apply.sh" ) || die "tweak failed: $id (recorded for rollback)"
+  # The subshell runs outside any || context: errexit inside it must stay
+  # effective, so the exit code is captured here and checked afterwards.
+  set +e
+  ( set -eu; . "$dir/apply.sh" )
+  tweak_rc=$?
+  set -e
+  [ "$tweak_rc" -eq 0 ] || die "tweak failed: $id (recorded for rollback)"
 }
 
 rollback_tweak() {
@@ -71,5 +85,9 @@ rollback_tweak() {
   [ -f "$dir/rollback.sh" ] || die "no rollback.sh for tweak: $id"
 
   log "rolling back: $id"
-  ( set -eu; . "$dir/rollback.sh" ) || die "rollback failed: $id"
+  set +e
+  ( set -eu; . "$dir/rollback.sh" )
+  tweak_rc=$?
+  set -e
+  [ "$tweak_rc" -eq 0 ] || die "rollback failed: $id"
 }

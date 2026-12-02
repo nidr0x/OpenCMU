@@ -20,6 +20,7 @@ _patch_guard() {
 
 # _count_literal FILE LITERAL -> number of non-overlapping matches, single line
 _count_literal() {
+  [ -n "$2" ] || die "_count_literal: empty literal (callers must guard OLD/NEW)"
   LIT=$2 awk '
     {
       s = $0
@@ -44,6 +45,8 @@ patch_subst() {
     *"
 "*) die "patch_subst: OLD and NEW must be single-line" ;;
   esac
+  [ -n "$ps_old" ] || die "patch_subst: OLD must not be empty"
+  [ -n "$ps_new" ] || die "patch_subst: NEW must not be empty"
 
   ps_old_hits=$(_count_literal "$ps_file" "$ps_old")
   if [ "$ps_old_hits" -eq 0 ]; then
@@ -83,6 +86,9 @@ patch_number() {
   pn_new=$4
 
   _patch_guard "$pn_file"
+  [ -n "$pn_key" ] || die "patch_number: KEY must not be empty"
+  [ -n "$pn_old" ] || die "patch_number: OLD must not be empty"
+  [ -n "$pn_new" ] || die "patch_number: NEW must not be empty"
 
   pn_lines=$(grep -cF -- "$pn_key" "$pn_file" || true)
   [ "$pn_lines" -eq 1 ] || die "patch key matched $pn_lines lines in $pn_file: $pn_key"
@@ -123,6 +129,7 @@ patch_quoted_value() {
   pq_new=$3
 
   _patch_guard "$pq_file"
+  [ -n "$pq_key" ] || die "patch_quoted_value: KEY must not be empty"
 
   pq_lines=$(grep -cF -- "$pq_key" "$pq_file" || true)
   [ "$pq_lines" -eq 1 ] || die "patch key matched $pq_lines lines in $pq_file: $pq_key"
@@ -173,7 +180,8 @@ append_once() {
   ap_block=$3
 
   _patch_guard "$ap_file"
-  [ -f "$ap_block" ] || die "patch block not found: $ap_block"
+  [ -n "$ap_marker" ] || die "append_once: MARKER must not be empty"
+  [ -s "$ap_block" ] || die "patch block not found or empty: $ap_block"
 
   if grep -qF -- "$ap_marker" "$ap_file"; then
     log "already patched: $ap_file ($ap_marker)"
@@ -200,7 +208,8 @@ prepend_once() {
   pp_block=$3
 
   _patch_guard "$pp_file"
-  [ -f "$pp_block" ] || die "patch block not found: $pp_block"
+  [ -n "$pp_marker" ] || die "prepend_once: MARKER must not be empty"
+  [ -s "$pp_block" ] || die "patch block not found or empty: $pp_block"
 
   if grep -qF -- "$pp_marker" "$pp_file"; then
     log "already patched: $pp_file ($pp_marker)"
@@ -227,7 +236,9 @@ insert_before_once() {
   ib_block=$4
 
   _patch_guard "$ib_file"
-  [ -f "$ib_block" ] || die "patch block not found: $ib_block"
+  [ -n "$ib_marker" ] || die "insert_before_once: MARKER must not be empty"
+  [ -n "$ib_anchor" ] || die "insert_before_once: ANCHOR must not be empty"
+  [ -s "$ib_block" ] || die "patch block not found or empty: $ib_block"
 
   if grep -qF -- "$ib_marker" "$ib_file"; then
     log "already patched: $ib_file ($ib_marker)"
@@ -270,6 +281,8 @@ patch_subst_all() {
   case "$pa_min" in
     ''|*[!0-9]*) die "patch_subst_all: MIN must be a number" ;;
   esac
+  [ -n "$pa_old" ] || die "patch_subst_all: OLD must not be empty"
+  [ -n "$pa_new" ] || die "patch_subst_all: NEW must not be empty"
 
   pa_hits=$(_count_literal "$pa_file" "$pa_old")
   if [ "$pa_hits" -eq 0 ]; then
@@ -307,10 +320,11 @@ patch_subst_all() {
 
 # sm_disable_services FILE SERVICE...
 # Sets autorun="no" inside the <service ...> block of each named service in a
-# Service Manager config. Services that this firmware does not define are
-# reported and skipped: service sets differ between regions. The file is
-# written once, and only if every requested service was located and validated,
-# so a wrong service name cannot leave a half-edited sm.conf behind.
+# Service Manager config. Every requested service must exist and end up with
+# autorun="no": a missing service or one that could not be switched off aborts
+# (region differences are reported on stderr first). The file is written once,
+# and only after every requested service was located and validated, so a wrong
+# service name cannot leave a half-edited sm.conf behind.
 sm_disable_services() {
   sd_file=$1
   shift
@@ -370,12 +384,13 @@ sm_disable_services() {
     }
     END {
       missing = 0
+      noautorun = 0
       for (w in want) {
         if (!(w in seen)) { print "MISSING " w > "/dev/stderr"; missing++ }
-        else if (!(w in disabled))
-          print "NO-AUTORUN " w > "/dev/stderr"
+        else if (!(w in disabled)) { print "NO-AUTORUN " w > "/dev/stderr"; noautorun++ }
       }
-      if (missing == total) exit 3
+      if (missing > 0) exit 3
+      if (noautorun > 0) exit 6
       if (changes == 0) exit 4
     }
   ' "$sd_file" > "$sd_tmp"; then
@@ -394,7 +409,11 @@ sm_disable_services() {
       ;;
     3)
       rm -f "$sd_tmp"
-      die "no requested service found in $sd_file"
+      die "a requested service is missing in $sd_file (see MISSING lines above)"
+      ;;
+    6)
+      rm -f "$sd_tmp"
+      die "a requested service could not be disabled in $sd_file (see NO-AUTORUN lines above)"
       ;;
     *)
       rm -f "$sd_tmp"
@@ -422,6 +441,7 @@ patch_key_value() {
     *"
 "*) die "patch_key_value: VALUE must be single-line" ;;
   esac
+  [ -n "$pv_key" ] || die "patch_key_value: KEY must not be empty"
 
   pv_lines=$(grep -cF -- "$pv_key" "$pv_file" || true)
   [ "$pv_lines" -eq 1 ] || die "patch key matched $pv_lines lines in $pv_file: $pv_key"
@@ -542,7 +562,7 @@ sm_set_attribute() {
         else if (w in bad) { print "NO-TAG-END " w > "/dev/stderr"; badcount++ }
         else if (!(w in ok)) { print "NOT-SET " w > "/dev/stderr"; badcount++ }
       }
-      if (missing == total) exit 3
+      if (missing > 0) exit 3
       if (badcount > 0) exit 5
       if (changes == 0) exit 4
     }
@@ -562,7 +582,7 @@ sm_set_attribute() {
       ;;
     3)
       rm -f "$sa_tmp"
-      die "no requested service found in $sa_file"
+      die "a requested service is missing in $sa_file (see MISSING lines above)"
       ;;
     5)
       rm -f "$sa_tmp"
@@ -607,6 +627,7 @@ sm_add_child() {
     *"
 "*) die "sm_add_child: LINE must be single-line" ;;
   esac
+  [ -n "$sc_line" ] || die "sm_add_child: LINE must not be empty"
 
   if grep -qF -- "$sc_line" "$sc_file"; then
     log "already patched: $sc_file ($sc_service)"
@@ -674,6 +695,8 @@ patch_line_after_once() {
   pl_marker=${5:-}
 
   _patch_guard "$pl_file"
+  [ -n "$pl_anchor" ] || die "patch_line_after_once: ANCHOR must not be empty"
+  [ -n "$pl_old" ] || die "patch_line_after_once: OLD must not be empty"
   case "$pl_old" in
     *"
 "*) die "patch_line_after_once: OLD must be single-line" ;;
@@ -689,6 +712,7 @@ patch_line_after_once() {
       *"
 "*) die "patch_line_after_once: a marker is required when NEW spans lines" ;;
     esac
+    [ -n "$pl_new" ] || die "patch_line_after_once: pass a MARKER when NEW is empty"
     if grep -qF -- "$pl_new" "$pl_file"; then
       log "already patched: $pl_file"
       return 0
@@ -734,7 +758,9 @@ patch_line_after_once() {
 # insert_after_once FILE MARKER ANCHOR BLOCK
 # Inserts BLOCK after the single line containing ANCHOR, once. The mirror of
 # insert_before_once, for anchors that open a block (a function header, a case
-# label) instead of closing one.
+# label) instead of closing one. When the anchor line ends with ")" and the
+# next line opens the block with "{", the block goes after that "{" line:
+# inserting between a header and its brace would break the syntax.
 insert_after_once() {
   ia_file=$1
   ia_marker=$2
@@ -742,7 +768,9 @@ insert_after_once() {
   ia_block=$4
 
   _patch_guard "$ia_file"
-  [ -f "$ia_block" ] || die "patch block not found: $ia_block"
+  [ -n "$ia_marker" ] || die "insert_after_once: MARKER must not be empty"
+  [ -n "$ia_anchor" ] || die "insert_after_once: ANCHOR must not be empty"
+  [ -s "$ia_block" ] || die "patch block not found or empty: $ia_block"
 
   if grep -qF -- "$ia_marker" "$ia_file"; then
     log "already patched: $ia_file ($ia_marker)"
@@ -757,8 +785,25 @@ insert_after_once() {
   ia_tmp="$ia_file.opencmu-new.$$"
   awk -v anchor="$ia_anchor" -v block="$ia_block" '
     BEGIN { while ((getline l < block) > 0) b = b l "\n" }
-    { print }
-    !done && index($0, anchor) > 0 { printf "%s", b; done = 1 }
+    {
+      if (armed && !done) {
+        armed = 0
+        if ($0 ~ /^[ \t]*[{]/) { print; printf "%s", b; done = 1; next }
+        printf "%s", b
+        print
+        done = 1
+        next
+      }
+      print
+      if (!done && index($0, anchor) > 0) {
+        t = $0
+        gsub(/^[ \t]+/, "", t)
+        gsub(/[ \t]+$/, "", t)
+        if (length(t) > 0 && substr(t, length(t), 1) == ")") armed = 1
+        else { printf "%s", b; done = 1 }
+      }
+    }
+    END { if (armed && !done) { printf "%s", b; done = 1 } if (!done) exit 3 }
   ' "$ia_file" > "$ia_tmp" || { rm -f "$ia_tmp"; die "patch failed: $ia_file"; }
 
   atomic_write "$ia_file" "$ia_tmp"

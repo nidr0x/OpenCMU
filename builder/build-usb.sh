@@ -8,8 +8,16 @@ DIST=${1:-$ROOT_DIR/dist/opencmu-usb}
 
 [ -f "$ROOT_DIR/manifest.env" ] || { echo "manifest.env missing in $ROOT_DIR" >&2; exit 1; }
 
+# Strip trailing slashes first: the guards below compare paths literally, and
+# "$ROOT_DIR/" must not slip past the source-tree check.
+while [ -n "$DIST" ] && [ "${DIST%/}" != "$DIST" ]; do
+  DIST=${DIST%/}
+done
 case "$DIST" in
   ''|/|.|..) echo "refusing to remove destination: '$DIST'" >&2; exit 1 ;;
+esac
+case "/$DIST/" in
+  */../*) echo "refusing a destination with a '..' component: $DIST" >&2; exit 1 ;;
 esac
 [ "$DIST" != "$ROOT_DIR" ] || { echo "refusing to remove the source tree" >&2; exit 1; }
 case "$ROOT_DIR/" in
