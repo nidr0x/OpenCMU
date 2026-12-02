@@ -67,10 +67,12 @@ done
 
 ROOT=${ROOT%/}
 [ -n "$ROOT" ] || ROOT=/
-[ -d "$ROOT" ] || die "root not found: $ROOT"
-# Canonicalize so backups, receipts and the lock all record the same path,
-# whichever spelling (symlink, trailing dot, relative) the caller used.
-ROOT=$(CDPATH='' cd -- "$ROOT" && pwd)
+if [ "$LIST" -eq 0 ]; then
+  [ -d "$ROOT" ] || die "root not found: $ROOT"
+  # Canonicalize so backups, receipts and the lock all record the same path,
+  # whichever spelling (symlink, trailing dot, relative) the caller used.
+  ROOT=$(CDPATH='' cd -- "$ROOT" && pwd)
+fi
 
 export OPENCMU_ROOT="$ROOT"
 export OPENCMU_USB="$USB_DIR"
