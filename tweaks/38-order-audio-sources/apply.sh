@@ -25,6 +25,16 @@ for _id in $(printf '%s' "$order" | tr ',' ' '); do
   _seen="$_seen$_id,"
 done
 
+# A previous install may have embedded a different order. Skipping on the
+# marker alone would report success while keeping the old list in place.
+if grep -qF 'opencmu:order-audio-sources' "$target"; then
+  if grep -qF "preferredAudioSourceIds = \"$order\"" "$target"; then
+    log "already patched: $target (audio order $order)"
+    exit 0
+  fi
+  die "audio order is already installed with a different list; roll back first"
+fi
+
 block="$target.opencmu-order.$$"
 sed "s/__OPENCMU_AUDIO_ORDER__/$order/" "$dir/impl.js" > "$block" ||
   { rm -f "$block"; die "cannot prepare the wrapper block"; }

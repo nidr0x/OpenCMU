@@ -9,9 +9,19 @@
 # aborts before writing.
 target="$OPENCMU_ROOT/jci/gui/apps/system/controls/MainMenu/js/MainMenuCtrl.js"
 
-patch_subst "$target" \
+# Order matters. The high-edge rewrite below turns "index = 4;" into
+# "index = 0;", which contains the low-edge OLD as a substring: the low edge
+# must be patched first, and its idempotency probe is the shared marker, not
+# the OLD (which still matches the rewritten high edge on a re-apply).
+patch_line_after_once "$target" \
+  'if (index < 0)' \
   '        index = 0;' \
-  '        index = this._coins.length - 1; // opencmu:menu-loop'
+  '        index = this._coins.length - 1; // opencmu:menu-loop' \
+  'opencmu:menu-loop'
+
+patch_subst "$target" \
+  '        index = 4;' \
+  '        index = 0; // opencmu:menu-loop'
 
 patch_subst "$target" \
   '    if (index > 4)' \

@@ -8,12 +8,15 @@ shim="$OPENCMU_ROOT/data_persist/oem-aa-mod/libpatch-blmjciaapa.so"
 
 sm="$OPENCMU_ROOT/jci/sm/sm.conf"
 
-insert_after_once "$OPENCMU_ROOT/etc/aap_system_attributes.xml" \
+# The block must land INSIDE <input_devices>, so insert before its closing
+# tag; appending after the closing tag would leave the XML well-formed but
+# the element outside its parent.
+insert_before_once "$OPENCMU_ROOT/etc/aap_system_attributes.xml" \
   'opencmu:aa-touch' \
   '</input_devices>' \
   "$dir/touch-primary.xml"
 
-insert_after_once "$OPENCMU_ROOT/etc/aap_system_attributes_UCP.xml" \
+insert_before_once "$OPENCMU_ROOT/etc/aap_system_attributes_UCP.xml" \
   'opencmu:aa-touch' \
   '</input_devices>' \
   "$dir/touch-secondary.xml"

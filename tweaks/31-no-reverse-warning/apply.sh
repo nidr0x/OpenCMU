@@ -1,15 +1,20 @@
 #!/bin/sh
 # shellcheck disable=SC2154
-# The dictionary file name carries a region suffix, so resolve it by content.
-target=""
+# The dictionary file name carries a region suffix, and a unit can ship more
+# than one dictionary, so every file is resolved by content and patched.
+count=0
 for f in "$OPENCMU_ROOT"/jci/gui/resources/js/backupparking/backupparkingAppDict_*.js; do
   [ -f "$f" ] || continue
   if grep -qF -- '"BUC-SafetyText"' "$f"; then
-    target=$f
-    break
+    count=$((count + 1))
   fi
 done
 
-[ -n "$target" ] || die "no backupparking dictionary with BUC-SafetyText found"
+[ "$count" -gt 0 ] || die "no backupparking dictionary with BUC-SafetyText found"
 
-patch_quoted_value "$target" '"BUC-SafetyText"' ' '
+for f in "$OPENCMU_ROOT"/jci/gui/resources/js/backupparking/backupparkingAppDict_*.js; do
+  [ -f "$f" ] || continue
+  if grep -qF -- '"BUC-SafetyText"' "$f"; then
+    patch_quoted_value "$f" '"BUC-SafetyText"' ' '
+  fi
+done

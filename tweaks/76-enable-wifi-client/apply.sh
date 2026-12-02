@@ -26,10 +26,6 @@ gateway="${OPENCMU_WIFI_GATEWAY:-}"
 case "$static$netmask$gateway" in
   *[!0-9.]*) die "static address, netmask and gateway must be IPv4 literals" ;;
 esac
-if [ -n "$static" ] && [ -z "$netmask" ]; then
-  die "OPENCMU_WIFI_NETMASK is required with a static address"
-fi
-
 if [ "${OPENCMU_ROOT%/}" = "" ]; then
   command -v wpa_supplicant >/dev/null 2>&1 ||
     die "wpa_supplicant not found on this unit"
