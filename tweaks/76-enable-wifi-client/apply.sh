@@ -26,6 +26,15 @@ gateway="${OPENCMU_WIFI_GATEWAY:-}"
 case "$static$netmask$gateway" in
   *[!0-9.]*) die "static address, netmask and gateway must be IPv4 literals" ;;
 esac
+iface_wait="${OPENCMU_WIFI_IFACE_WAIT:-30}"
+assoc_wait="${OPENCMU_WIFI_ASSOC_WAIT:-30}"
+case "$iface_wait" in
+  ''|*[!0-9]*|0) die "OPENCMU_WIFI_IFACE_WAIT must be a positive integer: $iface_wait" ;;
+esac
+case "$assoc_wait" in
+  ''|*[!0-9]*|0) die "OPENCMU_WIFI_ASSOC_WAIT must be a positive integer: $assoc_wait" ;;
+esac
+
 if [ "${OPENCMU_ROOT%/}" = "" ]; then
   command -v wpa_supplicant >/dev/null 2>&1 ||
     die "wpa_supplicant not found on this unit"
@@ -44,8 +53,8 @@ backup_file "$conf" >/dev/null || die "backup failed: $conf"
   printf "WIFI_IFACE='%s'\n" "$(quote_sh "$iface")"
   printf "WIFI_SSID='%s'\n" "$(quote_sh "$ssid")"
   printf "WIFI_PSK='%s'\n" "$(quote_sh "$psk")"
-  printf "WIFI_IFACE_WAIT='%s'\n" "${OPENCMU_WIFI_IFACE_WAIT:-30}"
-  printf "WIFI_ASSOC_WAIT='%s'\n" "${OPENCMU_WIFI_ASSOC_WAIT:-30}"
+  printf "WIFI_IFACE_WAIT='%s'\n" "$iface_wait"
+  printf "WIFI_ASSOC_WAIT='%s'\n" "$assoc_wait"
   printf "WIFI_STATIC_IP='%s'\n" "$(quote_sh "$static")"
   printf "WIFI_NETMASK='%s'\n" "$(quote_sh "$netmask")"
   printf "WIFI_GATEWAY='%s'\n" "$(quote_sh "$gateway")"

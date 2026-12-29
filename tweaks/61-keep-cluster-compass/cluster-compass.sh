@@ -62,7 +62,7 @@ acquire() {
         say "another runtime is running (pid $_old); exiting"
         return 1
     fi
-    rm -f "$PIDFILE" "$MONFILE" 2>/dev/null
+    rm -f "$PIDFILE" "$MONFILE" "$LOCK/monitor.fifo" 2>/dev/null
     rmdir "$LOCK" 2>/dev/null
     mkdir "$LOCK" 2>/dev/null || { say "cannot acquire $LOCK"; return 1; }
     printf '%s\n' "$$" > "$PIDFILE" 2>/dev/null || true
@@ -70,7 +70,11 @@ acquire() {
 }
 
 release() {
-    rm -f "$PIDFILE" "$MONFILE" 2>/dev/null
+    _mon=$(cat "$MONFILE" 2>/dev/null || true)
+    if [ -n "$_mon" ] && kill -0 "$_mon" 2>/dev/null; then
+        kill "$_mon" 2>/dev/null || true
+    fi
+    rm -f "$PIDFILE" "$MONFILE" "$LOCK/monitor.fifo" 2>/dev/null
     rmdir "$LOCK" 2>/dev/null
 }
 
@@ -111,37 +115,51 @@ initial() {
     fi
 }
 
+read_stream() {
+    in_sig=0
+    count=0
+    while IFS= read -r line; do
+        case $line in
+            *member=NameOwnerChanged*)
+                in_sig=1
+                count=0
+                ;;
+            *'string "'*)
+                [ "$in_sig" = 1 ] || continue
+                count=$((count + 1))
+                value=${line#*\"}
+                value=${value%\"*}
+                if [ "$count" -eq 3 ]; then
+                    in_sig=0
+                    if [ -n "$value" ]; then
+                        send_byte 1
+                        say "navigation started; sent byte:1"
+                    else
+                        send_byte 0
+                        say "navigation stopped; sent byte:0"
+                    fi
+                fi
+                ;;
+        esac
+    done
+}
+
 watch() {
+    _fifo="$LOCK/monitor.fifo"
     while :; do
         say "watching $NAVI on $SOCKET"
-        "$DBUS_MONITOR" --address="$SOCKET" "$RULE" 2>/dev/null | {
-            in_sig=0
-            count=0
-            while IFS= read -r line; do
-                case $line in
-                    *member=NameOwnerChanged*)
-                        in_sig=1
-                        count=0
-                        ;;
-                    *'string "'*)
-                        [ "$in_sig" = 1 ] || continue
-                        count=$((count + 1))
-                        value=${line#*\"}
-                        value=${value%\"*}
-                        if [ "$count" -eq 3 ]; then
-                            in_sig=0
-                            if [ -n "$value" ]; then
-                                send_byte 1
-                                say "navigation started; sent byte:1"
-                            else
-                                send_byte 0
-                                say "navigation stopped; sent byte:0"
-                            fi
-                        fi
-                        ;;
-                esac
-            done
-        }
+        rm -f "$_fifo"
+        if mkfifo "$_fifo" 2>/dev/null; then
+            "$DBUS_MONITOR" --address="$SOCKET" "$RULE" > "$_fifo" 2>/dev/null &
+            _mpid=$!
+            printf '%s\n' "$_mpid" > "$MONFILE" 2>/dev/null || true
+            read_stream < "$_fifo"
+            kill "$_mpid" 2>/dev/null || true
+            wait "$_mpid" 2>/dev/null || true
+            rm -f "$_fifo" "$MONFILE"
+        else
+            "$DBUS_MONITOR" --address="$SOCKET" "$RULE" 2>/dev/null | read_stream
+        fi
         say "monitor exited; retrying in 5s"
         sleep 5
     done

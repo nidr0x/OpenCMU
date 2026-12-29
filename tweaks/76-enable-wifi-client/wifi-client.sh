@@ -108,11 +108,18 @@ status() {
 }
 
 kill_matching() {
+    _p1=$1
+    _p2=${2:-}
     # Filter the grep process itself out of the result: its command line
     # contains the pattern and would otherwise be killed before the target.
     # shellcheck disable=SC2009
-    ps 2>/dev/null | grep -F -- "$1" | grep -v '[g]rep' | awk '{ print $1 }' |
+    ps 2>/dev/null | grep -F -- "$_p1" |
+        if [ -n "$_p2" ]; then grep -F -- "$_p2"; else cat; fi |
+        grep -v '[g]rep' | awk '{ print $1 }' |
         while IFS= read -r _pid; do
+            case "$_pid" in
+                ''|*[!0-9]*) continue ;;
+            esac
             kill "$_pid" 2>/dev/null || true
         done
 }
@@ -126,7 +133,7 @@ stop_client() {
         fi
         rm -f "$WPA_PID"
     fi
-    kill_matching "udhcpc.*$IFACE"
+    kill_matching "udhcpc" "$IFACE"
     say "client stopped; reboot to return to the stock access point"
 }
 
@@ -154,7 +161,7 @@ stop_ap() {
         kill_matching 'hostapd'
         kill_matching 'udhcpd'
     fi
-    kill_matching "wpa_supplicant.*$IFACE"
+    kill_matching "wpa_supplicant" "$IFACE"
     say "stopped stock access-point processes"
 }
 

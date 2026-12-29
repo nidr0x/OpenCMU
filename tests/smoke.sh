@@ -1621,4 +1621,126 @@ if command -v python3 >/dev/null 2>&1; then
   pass "collector payload builds"
 fi
 
+# 18. Regression tests: persistent install.log, lock release on die(),
+#     wifi-client wait validation & kill_matching(), and cluster-compass MONFILE.
+FAKE17="$TMP/root17"
+make_root "$FAKE17"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE17" >/dev/null
+[ ! -e "$FAKE17/data/opencmu/logs/install.log" ] ||
+  fail "dry-run must not create install.log"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE17" --apply >/dev/null
+[ -s "$FAKE17/data/opencmu/logs/install.log" ] ||
+  fail "apply did not write install.log"
+grep -q 'INFO: install complete' "$FAKE17/data/opencmu/logs/install.log" ||
+  fail "install.log missing completion line"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE17" --apply --rollback >/dev/null
+grep -q 'INFO: rollback complete' "$FAKE17/data/opencmu/logs/install.log" ||
+  fail "install.log missing rollback line"
+
+# Failing apply must release its lock in die().
+mkdir -p "$FAKE17/jci/sm"
+printf '[Info]\nJCI_SW_VER=74.00.324\n' > "$FAKE17/jci/version.ini"
+printf '<service_manager>\n</service_manager>\n' > "$FAKE17/jci/sm/sm.conf"
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE17" \
+     --apply --experimental --tweaks 46-disable-siriusxm >/dev/null 2>&1; then
+  fail "expected 46-disable-siriusxm to fail on empty sm.conf"
+fi
+[ ! -e "$FAKE17/data/opencmu/state/lock" ] ||
+  fail "lock was not released after die()"
+pass "install.log and lock release on die() behave"
+
+# wifi-client wait validation.
+FAKE18="$TMP/root18"
+make_root "$FAKE18"
+mkdir -p "$FAKE18/data/opencmu/boot.d"
+printf 'ok\n' > "$FAKE18/data/opencmu/boot.d/README.txt"
+for bad in 0 abc "10;id"; do
+  if OPENCMU_WIFI_SSID="test" OPENCMU_WIFI_PSK="12345678" OPENCMU_WIFI_IFACE_WAIT="$bad" \
+     sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE18" \
+       --apply --experimental --tweaks 76-enable-wifi-client >/dev/null 2>&1; then
+    fail "wifi-client accepted invalid OPENCMU_WIFI_IFACE_WAIT=$bad"
+  fi
+  if OPENCMU_WIFI_SSID="test" OPENCMU_WIFI_PSK="12345678" OPENCMU_WIFI_ASSOC_WAIT="$bad" \
+     sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE18" \
+       --apply --experimental --tweaks 76-enable-wifi-client >/dev/null 2>&1; then
+    fail "wifi-client accepted invalid OPENCMU_WIFI_ASSOC_WAIT=$bad"
+  fi
+done
+pass "wifi-client validates wait intervals"
+
+# wifi-client kill_matching() must match literal substrings instead of '.*'.
+WC_TMP="$TMP/wc-kill"
+mkdir -p "$WC_TMP/bin"
+printf "WIFI_IFACE='wlan0'\n" > "$WC_TMP/wifi.conf"
+sleep 30 &
+wc_match=$!
+sleep 30 &
+wc_other=$!
+cat > "$WC_TMP/bin/ps" <<EOF
+#!/bin/sh
+printf '  PID USER     COMMAND\n'
+printf '%s root     udhcpc -b -i wlan0\n' "$wc_match"
+printf '%s root     udhcpc -b -i eth0\n' "$wc_other"
+EOF
+chmod +x "$WC_TMP/bin/ps"
+PATH="$WC_TMP/bin:$PATH" \
+OPENCMU_WIFI_CONF="$WC_TMP/wifi.conf" \
+OPENCMU_WIFI_LOCK="$WC_TMP/lock" \
+OPENCMU_WIFI_LOG="$WC_TMP/wifi.log" \
+  sh "$ROOT_DIR/tweaks/76-enable-wifi-client/wifi-client.sh" --stop >/dev/null
+sleep 0.2 2>/dev/null || sleep 1
+if kill -0 "$wc_match" 2>/dev/null; then
+  kill "$wc_match" "$wc_other" 2>/dev/null || true
+  fail "wifi-client --stop missed udhcpc on wlan0"
+fi
+if ! kill -0 "$wc_other" 2>/dev/null; then
+  fail "wifi-client --stop killed udhcpc on unrelated interface"
+fi
+kill "$wc_other" 2>/dev/null || true
+wait "$wc_match" "$wc_other" 2>/dev/null || true
+pass "wifi-client kill_matching matches literally"
+
+# cluster-compass records dbus-monitor PID in MONFILE and terminates it on --stop.
+CC_TMP="$TMP/cc-mon"
+mkdir -p "$CC_TMP/bin"
+cat > "$CC_TMP/bin/dbus-send" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+cat > "$CC_TMP/bin/dbus-monitor" <<'EOF'
+#!/bin/sh
+exec sleep 30
+EOF
+chmod +x "$CC_TMP/bin/dbus-send" "$CC_TMP/bin/dbus-monitor"
+PATH="$CC_TMP/bin:$PATH" \
+OPENCMU_COMPASS_LOCK="$CC_TMP/lock" \
+OPENCMU_COMPASS_LOG="$CC_TMP/cc.log" \
+  sh "$ROOT_DIR/tweaks/61-keep-cluster-compass/cluster-compass.sh" >/dev/null 2>&1 &
+cc_pid=$!
+i=0
+while [ "$i" -lt 20 ] && [ ! -s "$CC_TMP/lock/monitor.pid" ]; do
+  i=$((i + 1))
+  sleep 0.1 2>/dev/null || sleep 1
+done
+[ -s "$CC_TMP/lock/monitor.pid" ] || {
+  kill "$cc_pid" 2>/dev/null || true
+  fail "cluster-compass did not write monitor.pid"
+}
+mon_pid=$(cat "$CC_TMP/lock/monitor.pid")
+kill -0 "$mon_pid" 2>/dev/null || {
+  kill "$cc_pid" 2>/dev/null || true
+  fail "cluster-compass monitor.pid is not alive"
+}
+OPENCMU_COMPASS_LOCK="$CC_TMP/lock" \
+OPENCMU_COMPASS_LOG="$CC_TMP/cc.log" \
+  sh "$ROOT_DIR/tweaks/61-keep-cluster-compass/cluster-compass.sh" --stop >/dev/null 2>&1
+wait "$cc_pid" 2>/dev/null || true
+sleep 0.2 2>/dev/null || sleep 1
+if kill -0 "$mon_pid" 2>/dev/null; then
+  kill "$mon_pid" 2>/dev/null || true
+  fail "cluster-compass --stop left dbus-monitor running"
+fi
+[ ! -e "$CC_TMP/lock" ] || fail "cluster-compass --stop left lock directory behind"
+pass "cluster-compass records and stops dbus-monitor"
+
 printf '\nall tests passed\n'

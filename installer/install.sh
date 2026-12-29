@@ -190,6 +190,7 @@ do_rollback() {
   fi
 
   acquire_lock
+  mkdir -p "$(dirname "$OPENCMU_LOG")"
   if [ ! -s "$OPENCMU_STATE/installed.list" ]; then
     if [ -s "$OPENCMU_BACKUP/.created" ] || [ -n "$(find "$OPENCMU_BACKUP" -type f ! -name .created | head -n 1)" ]; then
       warn "installed.list is empty but $OPENCMU_BACKUP contains backups"
@@ -253,6 +254,7 @@ main() {
 
   ensure_state
   acquire_lock
+  mkdir -p "$(dirname "$OPENCMU_LOG")"
   write_receipt "$plan"
   for id in $plan; do
     apply_tweak "$id"
