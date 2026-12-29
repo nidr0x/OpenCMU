@@ -17,7 +17,12 @@ ROLLBACK=0
 FORCE=0
 EXPERIMENTAL=0
 TWEAKS=""
+CLI_TWEAKS=""
+CLI_EXPERIMENTAL=0
+PROFILE=""
 LIST=0
+STATUS=0
+VERIFY=0
 
 usage() {
   cat <<'EOF'
@@ -29,6 +34,9 @@ usage: install.sh [options]
   --dry-run           print the plan only (default)
   --rollback          restore the last receipt's backup (needs --apply)
   --tweaks "A B"      tweak ids to apply (default: manifest DEFAULT_TWEAKS)
+  --profile PATH      load tweaks and OPENCMU_* variables from a profile file
+  --status            show current install state and exit
+  --verify            verify the last install's receipt, backup, and files
   --list              list available tweaks and exit
   --experimental      allow tweaks marked TWEAK_EXPERIMENTAL=1
   --force             allow a missing /jci/version.ini (bench roots only)
@@ -52,9 +60,12 @@ while [ $# -gt 0 ]; do
     --apply)        DRY_RUN=0; shift ;;
     --dry-run)      DRY_RUN=1; shift ;;
     --rollback)     ROLLBACK=1; shift ;;
-    --tweaks)       need_value "$@"; TWEAKS=$2; shift 2 ;;
+    --tweaks)       need_value "$@"; TWEAKS=$2; CLI_TWEAKS=$2; shift 2 ;;
+    --profile)      need_value "$@"; PROFILE=$2; shift 2 ;;
+    --status)       STATUS=1; shift ;;
+    --verify)       VERIFY=1; shift ;;
     --list)         LIST=1; shift ;;
-    --experimental) EXPERIMENTAL=1; shift ;;
+    --experimental) EXPERIMENTAL=1; CLI_EXPERIMENTAL=1; shift ;;
     --force)        FORCE=1; shift ;;
     -h|--help)      usage; exit 0 ;;
     *)              die "unknown argument: $1" ;;
@@ -166,14 +177,134 @@ write_receipt() {
   mv "$OPENCMU_STATE/receipt.env.tmp" "$OPENCMU_STATE/receipt.env"
 
   json_ids=""
+  json_details=""
   for id in $ids; do
     json_ids="${json_ids}\"$id\","
+    t_name=$id
+    t_risk="unknown"
+    if [ -f "$OPENCMU_USB/tweaks/$id/tweak.env" ]; then
+      t_meta=$(
+        TWEAK_NAME=""
+        TWEAK_RISK=""
+        # shellcheck disable=SC1090
+        . "$OPENCMU_USB/tweaks/$id/tweak.env"
+        printf '%s\n%s\n' "${TWEAK_NAME:-$id}" "${TWEAK_RISK:-unknown}"
+      )
+      t_name=$(printf '%s\n' "$t_meta" | sed -n '1p' | awk '{ gsub(/["\\]/, ""); print }')
+      t_risk=$(printf '%s\n' "$t_meta" | sed -n '2p' | awk '{ gsub(/["\\]/, ""); print }')
+    fi
+    json_details="${json_details}{\"id\":\"$id\",\"name\":\"$t_name\",\"risk\":\"$t_risk\"},"
   done
   json_ids=${json_ids%,}
-  printf '{"project":"%s","version":"%s","installed_at":"%s","firmware":"%s","tweaks":[%s],"backup_dir":"%s"}\n' \
-    "$PROJECT_NAME" "$PROJECT_VERSION" "$ts" "${ver:-unknown}" "$json_ids" "$OPENCMU_BACKUP" \
+  json_details=${json_details%,}
+  printf '{"project":"%s","version":"%s","installed_at":"%s","firmware":"%s","tweaks":[%s],"tweak_details":[%s],"backup_dir":"%s"}\n' \
+    "$PROJECT_NAME" "$PROJECT_VERSION" "$ts" "${ver:-unknown}" "$json_ids" "$json_details" "$OPENCMU_BACKUP" \
     > "$OPENCMU_STATE/receipt.json.tmp"
   mv "$OPENCMU_STATE/receipt.json.tmp" "$OPENCMU_STATE/receipt.json"
+}
+
+sync_dashboard() {
+  [ -d "$OPENCMU_USB/app" ] || return 0
+  [ -f "$OPENCMU_STATE/receipt.json" ] || return 0
+  _sd_dst="$OPENCMU_ROOT/data/opencmu/app"
+  mkdir -p "$_sd_dst"
+  cp -R "$OPENCMU_USB/app/." "$_sd_dst/"
+  cp "$OPENCMU_STATE/receipt.json" "$_sd_dst/state.json.tmp"
+  mv "$_sd_dst/state.json.tmp" "$_sd_dst/state.json"
+}
+
+load_profile() {
+  [ -n "$PROFILE" ] || return 0
+  [ -f "$PROFILE" ] || die "profile not found: $PROFILE"
+  set -a
+  # shellcheck disable=SC1090
+  . "$PROFILE"
+  set +a
+  [ -n "$CLI_TWEAKS" ] && TWEAKS=$CLI_TWEAKS
+  [ "$CLI_EXPERIMENTAL" -eq 1 ] && EXPERIMENTAL=1
+  export OPENCMU_ENABLE_EXPERIMENTAL="$EXPERIMENTAL"
+  log "profile: $PROFILE"
+}
+
+do_status() {
+  if [ ! -f "$OPENCMU_STATE/receipt.env" ]; then
+    log "status: not installed"
+    return 0
+  fi
+  # shellcheck disable=SC1090
+  . "$OPENCMU_STATE/receipt.env"
+  log "status: installed"
+  log "project: ${PROJECT:-unknown} ${VERSION:-unknown}"
+  log "firmware: ${FIRMWARE:-unknown}"
+  log "installed_at: ${INSTALLED_AT:-unknown}"
+  log "backup_dir: ${BACKUP_DIR:-missing}"
+  log "tweaks: ${TWEAKS:-none}"
+
+  if [ -d "$OPENCMU_ROOT/data/opencmu/boot.d" ]; then
+    _hooks=""
+    for _hf in "$OPENCMU_ROOT/data/opencmu/boot.d"/*.sh; do
+      [ -f "$_hf" ] && [ -x "$_hf" ] || continue
+      _hooks="${_hooks:+$_hooks }${_hf##*/}"
+    done
+    [ -n "$_hooks" ] && log "boot_hooks: $_hooks"
+  fi
+
+  if [ -f "$OPENCMU_STATE/lock/pid" ]; then
+    _lpid=$(cat "$OPENCMU_STATE/lock/pid" 2>/dev/null || printf '')
+    case "$_lpid" in
+      ''|*[!0-9]*) warn "unreadable installer lock in $OPENCMU_STATE/lock" ;;
+      *)
+        if kill -0 "$_lpid" 2>/dev/null; then
+          warn "installer lock active (pid $_lpid)"
+        else
+          warn "stale installer lock (pid $_lpid is gone)"
+        fi
+        ;;
+    esac
+  fi
+  return 0
+}
+
+do_verify() {
+  [ -f "$OPENCMU_STATE/receipt.env" ] || die "no receipt; nothing to verify"
+  # shellcheck disable=SC1090
+  . "$OPENCMU_STATE/receipt.env"
+  [ -n "${BACKUP_DIR:-}" ] && [ -d "$BACKUP_DIR" ] || die "backup directory missing: ${BACKUP_DIR:-none}"
+  [ -f "$OPENCMU_STATE/receipt.json" ] || die "receipt.json missing"
+  [ -f "$OPENCMU_STATE/installed.list" ] || die "installed.list missing"
+
+  if [ -s "$OPENCMU_STATE/installed.list" ]; then
+    while IFS= read -r _vid || [ -n "$_vid" ]; do
+      [ -n "$_vid" ] || continue
+      valid_tweak_id "$_vid" || die "invalid tweak id in installed.list: $_vid"
+      [ -f "$OPENCMU_USB/tweaks/$_vid/rollback.sh" ] || die "missing rollback script for $_vid"
+    done < "$OPENCMU_STATE/installed.list"
+    verify_payload_hashes "$(tr '\n' ' ' < "$OPENCMU_STATE/installed.list")"
+  fi
+
+  if [ -f "$BACKUP_DIR/.created" ]; then
+    while IFS= read -r _cp || [ -n "$_cp" ]; do
+      [ -n "$_cp" ] || continue
+      [ -e "$_cp" ] || die "created file missing: $_cp"
+    done < "$BACKUP_DIR/.created"
+  fi
+
+  _vtmp=$(mktemp "${TMPDIR:-/tmp}/opencmu-verify.XXXXXX")
+  _vfail=""
+  find "$BACKUP_DIR" -type f ! -name .created > "$_vtmp"
+  while IFS= read -r _bf; do
+    [ -n "$_bf" ] || continue
+    _vrel=${_bf#"$BACKUP_DIR/"}
+    if [ ! -e "/$_vrel" ] || [ -L "/$_vrel" ]; then
+      _vfail=$_vrel
+      break
+    fi
+  done < "$_vtmp"
+  rm -f "$_vtmp"
+  [ -z "$_vfail" ] || die "target missing or symlink: /$_vfail"
+
+  log "verify: ok"
+  return 0
 }
 
 do_rollback() {
@@ -205,7 +336,8 @@ do_rollback() {
       return 1
     fi
     log "no changes recorded; clearing receipt"
-    rm -f "$OPENCMU_STATE/receipt.env" "$OPENCMU_STATE/receipt.json"
+    rm -f "$OPENCMU_STATE/receipt.env" "$OPENCMU_STATE/receipt.json" \
+          "$OPENCMU_ROOT/data/opencmu/app/state.json"
     release_lock
     return 0
   fi
@@ -215,7 +347,8 @@ do_rollback() {
     rollback_tweak "$id"
   done
 
-  rm -f "$OPENCMU_STATE/installed.list" "$OPENCMU_STATE/receipt.env" "$OPENCMU_STATE/receipt.json"
+  rm -f "$OPENCMU_STATE/installed.list" "$OPENCMU_STATE/receipt.env" \
+        "$OPENCMU_STATE/receipt.json" "$OPENCMU_ROOT/data/opencmu/app/state.json"
   release_lock
   log "rollback complete; backups kept in $OPENCMU_BACKUP"
 }
@@ -229,11 +362,22 @@ main() {
     return 0
   fi
 
+  if [ "$STATUS" -eq 1 ]; then
+    do_status
+    return 0
+  fi
+
+  if [ "$VERIFY" -eq 1 ]; then
+    do_verify
+    return 0
+  fi
+
   if [ "$ROLLBACK" -eq 1 ]; then
     do_rollback || return 1
     return 0
   fi
 
+  load_profile
   check_firmware
 
   plan=${TWEAKS:-$DEFAULT_TWEAKS}
@@ -272,6 +416,7 @@ main() {
   done
 
   write_receipt "$plan"
+  sync_dashboard
   release_lock
   log "install complete"
   log "receipt: $OPENCMU_STATE/receipt.env"

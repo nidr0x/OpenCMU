@@ -4,5 +4,6 @@ dist/
 .DS_Store
 __pycache__/
 tweaks/*/tweak.local.env
+*.profile.env
 CONTEXT.local.md
 opencmu-dump/

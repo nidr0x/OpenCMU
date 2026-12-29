@@ -25,7 +25,7 @@
     return date.toLocaleString();
   }
 
-  function renderTweaks(tweaks) {
+  function renderTweaks(tweaks, details) {
     var list = byId('tweaks');
     if (!list) {
       return;
@@ -35,7 +35,8 @@
       list.removeChild(list.firstChild);
     }
 
-    if (!tweaks || !tweaks.length) {
+    var hasDetails = details && details.length > 0;
+    if (!hasDetails && (!tweaks || !tweaks.length)) {
       var empty = document.createElement('li');
       empty.className = 'muted';
       empty.textContent = 'No tweaks recorded.';
@@ -43,16 +44,27 @@
       return;
     }
 
-    for (var i = 0; i < tweaks.length; i++) {
+    var count = hasDetails ? details.length : tweaks.length;
+    for (var i = 0; i < count; i++) {
       var item = document.createElement('li');
 
       var id = document.createElement('span');
       id.className = 'id';
-      id.textContent = String(tweaks[i]);
 
       var name = document.createElement('span');
       name.className = 'name';
-      name.textContent = 'applied';
+
+      if (hasDetails && details[i] && details[i].id) {
+        id.textContent = String(details[i].id);
+        var label = details[i].name ? String(details[i].name) : 'applied';
+        if (details[i].risk) {
+          label = label + ' (' + String(details[i].risk) + ')';
+        }
+        name.textContent = label;
+      } else {
+        id.textContent = String(tweaks[i]);
+        name.textContent = 'applied';
+      }
 
       item.appendChild(id);
       item.appendChild(name);
@@ -67,7 +79,7 @@
     setText('installed', state.installed_at ? 'recorded' : 'not installed');
     setText('installed-time', formatTime(state.installed_at));
     setText('backup', state.backup_dir || 'No backup recorded.');
-    renderTweaks(state.tweaks);
+    renderTweaks(state.tweaks, state.tweak_details);
   }
 
   function fail(message) {
