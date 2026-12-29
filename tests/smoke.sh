@@ -1032,8 +1032,11 @@ if run12 --apply --experimental --tweaks 61-keep-cluster-compass >/dev/null 2>&1
 fi
 [ ! -e "$FAKE12/data/opencmu/boot.d/61-cluster-compass.sh" ] ||
   fail "compass: wrote the runtime on a failed run"
-rm -f "$FAKE12/data/opencmu/state/receipt.env" "$FAKE12/data/opencmu/state/receipt.json"
-: > "$FAKE12/data/opencmu/state/installed.list"
+[ ! -e "$FAKE12/data/opencmu/state/receipt.env" ] ||
+  fail "compass: wrote receipt.env on a failed preflight"
+rm -f "$FAKE12/data/opencmu/state/receipt.env" \
+      "$FAKE12/data/opencmu/state/receipt.json" \
+      "$FAKE12/data/opencmu/state/installed.list"
 
 run12 --apply --experimental \
   --tweaks "60-startup-hook 61-keep-cluster-compass" >/dev/null
@@ -1742,5 +1745,69 @@ if kill -0 "$mon_pid" 2>/dev/null; then
 fi
 [ ! -e "$CC_TMP/lock" ] || fail "cluster-compass --stop left lock directory behind"
 pass "cluster-compass records and stops dbus-monitor"
+
+# 19. Hardware-readiness checks: payload SHA256SUMS verification, plan
+#     deduplication, TWEAK_REQUIRES preflight, and /data free-space check.
+VER_PAY="$TMP/verified-usb"
+sh "$ROOT_DIR/builder/build-usb.sh" "$VER_PAY" >/dev/null
+FAKE19="$TMP/root19"
+make_root "$FAKE19"
+sh "$VER_PAY/install.sh" --usb "$VER_PAY" --root "$FAKE19" --apply >/dev/null
+grep -q 'payload checksums verified' "$FAKE19/data/opencmu/logs/install.log" ||
+  fail "verified payload did not record checksum check"
+sh "$VER_PAY/install.sh" --usb "$VER_PAY" --root "$FAKE19" --apply --rollback >/dev/null
+
+printf '\n# tampered\n' >> "$VER_PAY/tweaks/00-example/apply.sh"
+err=$(sh "$VER_PAY/install.sh" --usb "$VER_PAY" --root "$FAKE19" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'checksum mismatch' ||
+  fail "tampered payload was not rejected by SHA256SUMS check"
+[ ! -e "$FAKE19/data/opencmu/state/receipt.env" ] ||
+  fail "tampered payload wrote receipt.env"
+pass "payload SHA256SUMS verification behaves"
+
+# Plan deduplication.
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE19" --apply \
+  --tweaks "00-example 00-example" >/dev/null
+[ "$(wc -l < "$FAKE19/data/opencmu/state/installed.list" | tr -d ' ')" = "1" ] ||
+  fail "duplicate tweak ran more than once"
+grep -q '^TWEAKS="00-example"$' "$FAKE19/data/opencmu/state/receipt.env" ||
+  fail "receipt.env kept duplicate tweak id"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE19" --apply --rollback >/dev/null
+pass "plan deduplication removes duplicate tweaks"
+
+# TWEAK_REQUIRES preflight must reject missing or out-of-order dependencies
+# before creating receipt.env.
+FAKE20="$TMP/root20"
+make_root "$FAKE20"
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE20" \
+  --apply --experimental --tweaks "61-keep-cluster-compass" 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'requires 60-startup-hook' ||
+  fail "missing TWEAK_REQUIRES did not fail in preflight"
+[ ! -e "$FAKE20/data/opencmu/state/receipt.env" ] ||
+  fail "missing TWEAK_REQUIRES wrote receipt.env"
+err=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE20" \
+  --apply --experimental --tweaks "61-keep-cluster-compass 60-startup-hook" 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'listed before it' ||
+  fail "out-of-order TWEAK_REQUIRES did not fail in preflight"
+[ ! -e "$FAKE20/data/opencmu/state/receipt.env" ] ||
+  fail "out-of-order TWEAK_REQUIRES wrote receipt.env"
+pass "TWEAK_REQUIRES preflight enforces order and presence"
+
+# /data free-space check must fail even when root has plenty of space.
+mkdir -p "$TMP/fakedf-data"
+cat > "$TMP/fakedf-data/df" <<'EOF'
+#!/bin/sh
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted\n'
+case "$2" in
+  */data/opencmu/state) printf 'devdata 102400 100000 2048 98%% /data\n' ;;
+  *) printf 'devroot 102400 10000 92400 10%% /\n' ;;
+esac
+EOF
+chmod +x "$TMP/fakedf-data/df"
+err=$(PATH="$TMP/fakedf-data:$PATH" sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" \
+  --root "$FAKE20" --apply 2>&1 || true)
+printf '%s\n' "$err" | grep -q 'less than 10 MB free' ||
+  fail "low /data free space did not abort the install"
+pass "free space is checked on both root and /data"
 
 printf '\nall tests passed\n'

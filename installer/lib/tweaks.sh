@@ -33,15 +33,48 @@ validate_tweak_files() {
   [ -f "$dir/rollback.sh" ] || die "tweak has no rollback.sh: $id"
 }
 
+dedup_plan() {
+  _dp_out=""
+  _dp_seen=" "
+  for _dp_id in $1; do
+    case "$_dp_seen" in
+      *" $_dp_id "*) continue ;;
+    esac
+    _dp_seen="$_dp_seen$_dp_id "
+    _dp_out="${_dp_out:+$_dp_out }$_dp_id"
+  done
+  printf '%s\n' "$_dp_out"
+}
+
 preflight_tweak() {
   validate_tweak_files "$1"
   id=$1
+  seen_before=${2:-}
+  full_plan=${3:-}
   dir="$OPENCMU_USB/tweaks/$id"
 
+  TWEAK_EXPERIMENTAL=0
+  TWEAK_REQUIRES=""
+  TWEAK_REQUIRES_PATH=""
   . "$dir/tweak.env"
 
   if [ "${TWEAK_EXPERIMENTAL:-0}" = "1" ] && [ "${OPENCMU_ENABLE_EXPERIMENTAL:-0}" != "1" ]; then
     die "experimental tweak requires --experimental: $id"
+  fi
+
+  if [ -n "${TWEAK_REQUIRES:-}" ]; then
+    for _req in $TWEAK_REQUIRES; do
+      case " $seen_before " in
+        *" $_req "*) continue ;;
+      esac
+      case " $full_plan " in
+        *" $_req "*) die "tweak $id requires $_req to be listed before it" ;;
+      esac
+      if [ -n "${TWEAK_REQUIRES_PATH:-}" ] && [ -e "$OPENCMU_ROOT/$TWEAK_REQUIRES_PATH" ]; then
+        continue
+      fi
+      die "tweak $id requires $_req"
+    done
   fi
 }
 
@@ -50,6 +83,7 @@ apply_tweak() {
   id=$1
   dir="$OPENCMU_USB/tweaks/$id"
 
+  TWEAK_EXPERIMENTAL=0
   . "$dir/tweak.env"
 
   if [ "${TWEAK_EXPERIMENTAL:-0}" = "1" ] && [ "${OPENCMU_ENABLE_EXPERIMENTAL:-0}" != "1" ]; then

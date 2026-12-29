@@ -86,19 +86,25 @@ export OPENCMU_ENABLE_EXPERIMENTAL="$EXPERIMENTAL"
 
 ver="unknown"
 
+check_free_space() {
+  _fs_dir=$1
+  _fs_avail=$(df -Pk "$_fs_dir" 2>/dev/null | awk 'NR==2 {print $4}')
+  case "$_fs_avail" in
+    ''|*[!0-9]*)
+      die "cannot determine free space on $_fs_dir (df failed or printed no numeric size)"
+      ;;
+    *)
+      [ "$_fs_avail" -ge 10240 ] || die "less than 10 MB free on $_fs_dir"
+      ;;
+  esac
+}
+
 ensure_state() {
   mkdir -p "$OPENCMU_STATE" "$OPENCMU_BACKUP" "$(dirname "$OPENCMU_LOG")"
   [ -f "$OPENCMU_STATE/installed.list" ] || : > "$OPENCMU_STATE/installed.list"
   [ -w "$OPENCMU_STATE" ] || die "state directory is not writable: $OPENCMU_STATE"
-  avail=$(df -Pk "$OPENCMU_ROOT" 2>/dev/null | awk 'NR==2 {print $4}')
-  case "$avail" in
-    ''|*[!0-9]*)
-      die "cannot determine free space on $OPENCMU_ROOT (df failed or printed no numeric size)"
-      ;;
-    *)
-      [ "$avail" -ge 10240 ] || die "less than 10 MB free on $OPENCMU_ROOT"
-      ;;
-  esac
+  check_free_space "$OPENCMU_ROOT"
+  check_free_space "$OPENCMU_STATE"
 }
 
 # Serialize writes to the state directory. atomic_write() clears the EXIT
@@ -204,6 +210,7 @@ do_rollback() {
     return 0
   fi
 
+  verify_payload_hashes "$(tr '\n' ' ' < "$OPENCMU_STATE/installed.list")"
   for id in $(reverse_file "$OPENCMU_STATE/installed.list"); do
     rollback_tweak "$id"
   done
@@ -231,6 +238,7 @@ main() {
 
   plan=${TWEAKS:-$DEFAULT_TWEAKS}
   [ -n "$plan" ] || die "no tweaks selected"
+  plan=$(dedup_plan "$plan")
 
   log "payload: $PROJECT_NAME $PROJECT_VERSION"
   log "root: $OPENCMU_ROOT"
@@ -244,8 +252,10 @@ main() {
     return 0
   fi
 
+  seen_before=""
   for id in $plan; do
-    preflight_tweak "$id"
+    preflight_tweak "$id" "$seen_before" "$plan"
+    seen_before="${seen_before:+$seen_before }$id"
   done
 
   if [ -f "$OPENCMU_STATE/receipt.env" ]; then
@@ -253,6 +263,7 @@ main() {
   fi
 
   ensure_state
+  verify_payload_hashes "$plan"
   acquire_lock
   mkdir -p "$(dirname "$OPENCMU_LOG")"
   write_receipt "$plan"

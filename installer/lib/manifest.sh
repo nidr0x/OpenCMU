@@ -43,3 +43,41 @@ check_firmware() {
   version_ge "$ver" "$FIRMWARE_MIN" || die "firmware $ver is older than $FIRMWARE_MIN"
   version_le "$ver" "$FIRMWARE_MAX" || die "firmware $ver is newer than $FIRMWARE_MAX"
 }
+
+_lookup_sha256() {
+  awk -v f="$2" 'length($0) >= 67 && substr($0, 65, 2) == "  " && substr($0, 67) == f { print substr($0, 1, 64); exit }' "$1"
+}
+
+_verify_rel_file() {
+  _vf_sums=$1
+  _vf_rel=$2
+  [ -f "$OPENCMU_USB/$_vf_rel" ] || return 0
+  _vf_expected=$(_lookup_sha256 "$_vf_sums" "$_vf_rel")
+  [ -n "$_vf_expected" ] || die "payload file missing from SHA256SUMS: $_vf_rel"
+  _vf_actual=$(sha256_file "$OPENCMU_USB/$_vf_rel")
+  [ "$_vf_actual" = "$_vf_expected" ] || die "payload checksum mismatch: $_vf_rel"
+}
+
+verify_payload_hashes() {
+  _vp_sums="$OPENCMU_USB/SHA256SUMS"
+  [ -f "$_vp_sums" ] || return 0
+
+  _verify_rel_file "$_vp_sums" "manifest.env"
+  _verify_rel_file "$_vp_sums" "install.sh"
+  for _vp_lib in "$OPENCMU_USB"/lib/*.sh; do
+    [ -f "$_vp_lib" ] || continue
+    _verify_rel_file "$_vp_sums" "lib/${_vp_lib##*/}"
+  done
+
+  for _vp_id in $1; do
+    valid_tweak_id "$_vp_id" || die "invalid tweak id: $_vp_id"
+    for _vp_f in "$OPENCMU_USB/tweaks/$_vp_id"/*; do
+      [ -f "$_vp_f" ] || continue
+      _vp_base=${_vp_f##*/}
+      [ "$_vp_base" = "tweak.local.env" ] && continue
+      _verify_rel_file "$_vp_sums" "tweaks/$_vp_id/$_vp_base"
+    done
+  done
+
+  log "payload checksums verified"
+}
