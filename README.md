@@ -305,6 +305,9 @@ Keep the original USB: rollback needs the same `tweaks/<id>/rollback.sh` files.
 | `--dry-run` | Print the plan only. This is the default. |
 | `--rollback` | Restore the last receipt's backup. Needs `--apply` to act. |
 | `--tweaks "A B"` | Space-separated tweak ids. Defaults to `DEFAULT_TWEAKS`. |
+| `--profile PATH` | Load `TWEAKS`, `EXPERIMENTAL`, and `OPENCMU_*` variables from a profile file. |
+| `--status` | Show current install state and exit. |
+| `--verify` | Verify the last install's receipt, backup, and files. |
 | `--list` | List available tweaks and exit. |
 | `--experimental` | Allow tweaks marked `TWEAK_EXPERIMENTAL=1`. |
 | `--force` | Allow a missing `/jci/version.ini`. Bench roots only. |

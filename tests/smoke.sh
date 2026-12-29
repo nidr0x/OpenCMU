@@ -1828,4 +1828,71 @@ EOF
   pass "ES5 checker validates repository JS and rejects ES6"
 fi
 
+# 21. --status, --verify, --profile, and dashboard state sync.
+FAKE21="$TMP/root21"
+make_root "$FAKE21"
+DASH_PAY="$TMP/dash-usb"
+sh "$ROOT_DIR/builder/build-usb.sh" "$DASH_PAY" >/dev/null
+
+out=$(sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --status)
+printf '%s\n' "$out" | grep -q 'status: not installed' ||
+  fail "--status did not report not installed"
+[ ! -e "$FAKE21/data/opencmu/state" ] ||
+  fail "--status must not create state directory"
+
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --apply >/dev/null
+out=$(sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --status)
+printf '%s\n' "$out" | grep -q 'status: installed' ||
+  fail "--status did not report installed"
+printf '%s\n' "$out" | grep -q 'tweaks: 00-example' ||
+  fail "--status did not list installed tweaks"
+
+out=$(sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --verify)
+printf '%s\n' "$out" | grep -q 'verify: ok' ||
+  fail "--verify failed on a clean install"
+
+# Dashboard state.json must be synced with tweak_details.
+[ -f "$FAKE21/data/opencmu/app/state.json" ] ||
+  fail "dashboard state.json was not synced on apply"
+grep -q '"tweak_details"' "$FAKE21/data/opencmu/app/state.json" ||
+  fail "dashboard state.json missing tweak_details"
+grep -q '"id":"00-example"' "$FAKE21/data/opencmu/app/state.json" ||
+  fail "dashboard state.json missing 00-example detail"
+
+# Removing a created file must make --verify fail.
+rm -f "$FAKE21/data/opencmu/example-marker.txt"
+if sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --verify >/dev/null 2>&1; then
+  fail "--verify passed after removing a created file"
+fi
+
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE21" --apply --rollback >/dev/null
+[ ! -e "$FAKE21/data/opencmu/app/state.json" ] ||
+  fail "dashboard state.json was not removed on rollback"
+pass "--status, --verify, and dashboard sync behave"
+
+# --profile loads TWEAKS, EXPERIMENTAL, and OPENCMU_* vars; CLI flags override.
+FAKE22="$TMP/root22"
+make_root "$FAKE22"
+mkdir -p "$FAKE22/jci/gui/apps/system/js"
+printf 'var systemApp = function () {};\n' > "$FAKE22/jci/gui/apps/system/js/systemApp.js"
+cat > "$TMP/bench.profile.env" <<'EOF'
+TWEAKS="38-order-audio-sources"
+EXPERIMENTAL=1
+OPENCMU_AUDIO_ORDER="BTAudio,USB_A"
+EOF
+
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE22" \
+  --profile "$TMP/bench.profile.env" --apply >/dev/null
+grep -q 'preferredAudioSourceIds = "BTAudio,USB_A"' \
+  "$FAKE22/jci/gui/apps/system/js/systemApp.js" ||
+  fail "--profile did not apply OPENCMU_AUDIO_ORDER"
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE22" --apply --rollback >/dev/null
+
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE22" \
+  --profile "$TMP/bench.profile.env" --tweaks "00-example" --apply >/dev/null
+grep -q '^TWEAKS="00-example"$' "$FAKE22/data/opencmu/state/receipt.env" ||
+  fail "CLI --tweaks did not override profile TWEAKS"
+sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE22" --apply --rollback >/dev/null
+pass "--profile loads settings and respects CLI overrides"
+
 printf '\nall tests passed\n'
