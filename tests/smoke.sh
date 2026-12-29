@@ -1810,4 +1810,22 @@ printf '%s\n' "$err" | grep -q 'less than 10 MB free' ||
   fail "low /data free space did not abort the install"
 pass "free space is checked on both root and /data"
 
+# 20. ES5 syntax checker for HMI JS payloads and the dashboard.
+if command -v python3 >/dev/null 2>&1; then
+  python3 "$ROOT_DIR/tests/check-es5.py" \
+    "$ROOT_DIR/app/js/opencmu.js" "$ROOT_DIR"/tweaks/*/impl.js >/dev/null ||
+    fail "ES5 checker rejected repository JS files"
+  printf 'const f = () => 1;\n' > "$TMP/bad-es6.js"
+  if python3 "$ROOT_DIR/tests/check-es5.py" "$TMP/bad-es6.js" >/dev/null 2>&1; then
+    fail "ES5 checker accepted ES6 syntax"
+  fi
+  cat > "$TMP/ok-es5.js" <<'EOF'
+// const =>
+var s = "let => `x`";
+EOF
+  python3 "$ROOT_DIR/tests/check-es5.py" "$TMP/ok-es5.js" >/dev/null ||
+    fail "ES5 checker flagged ES6 tokens inside comments or strings"
+  pass "ES5 checker validates repository JS and rejects ES6"
+fi
+
 printf '\nall tests passed\n'
