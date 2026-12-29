@@ -343,7 +343,7 @@ Bundled tweaks:
 | `35-usb-audio-mod` | low | no | Larger USB audio transport buttons with a focus ring. |
 | `36-opera-cache-increase` | low | no | Enables the Opera disk cache and raises it from 2000 KB to 8000 KB. |
 | `37-mute-pause` | low | no | Remaps the steering-wheel mute button to play/pause. |
-| `38-order-audio-sources` | medium | yes | Rebuilds the entertainment source list with the preferred sources first; set `OPENCMU_AUDIO_ORDER` to a comma-separated list of stock source IDs (see `docs/tweaks.md` for the full 74.00.324 list). Reorders the list only; it never selects a source. |
+| `38-order-audio-sources` | medium | no | Rebuilds the entertainment source list with the preferred sources first; set `OPENCMU_AUDIO_ORDER` to a comma-separated list of stock source IDs (see `docs/tweaks.md` for the full 74.00.324 list). Reorders the list only; it never selects a source. |
 | `40-menu-loop` | low | no | Makes the home menu wrap at both edges. |
 | `41-list-loop` | low | no | Makes long lists wrap at both ends. |
 | `42-no-beeps` | low | no | Silences the interface beep. |

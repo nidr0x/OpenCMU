@@ -1,9 +1,27 @@
 #!/bin/sh
 # OpenCMU common helpers. Sourced by install.sh and tweak scripts.
 
-log()  { printf '%s %s\n' "[opencmu]" "$*"; }
-warn() { printf '%s WARN: %s\n' "[opencmu]" "$*" >&2; }
-die()  { printf '%s ERROR: %s\n' "[opencmu]" "$*" >&2; exit 1; }
+_append_log() {
+  [ "${OPENCMU_DRY_RUN:-1}" = "0" ] || return 0
+  [ -n "${OPENCMU_LOG:-}" ] || return 0
+  [ -d "$(dirname "$OPENCMU_LOG")" ] || return 0
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo '-')" "$*" >> "$OPENCMU_LOG" 2>/dev/null || true
+}
+
+log()  { printf '%s %s\n' "[opencmu]" "$*"; _append_log "INFO: $*"; }
+warn() { printf '%s WARN: %s\n' "[opencmu]" "$*" >&2; _append_log "WARN: $*"; }
+die()  {
+  printf '%s ERROR: %s\n' "[opencmu]" "$*" >&2
+  _append_log "ERROR: $*"
+  if [ -n "${OPENCMU_STATE:-}" ] && [ -f "$OPENCMU_STATE/lock/pid" ]; then
+    _lpid=$(cat "$OPENCMU_STATE/lock/pid" 2>/dev/null || printf '')
+    if [ "$_lpid" = "$$" ]; then
+      rm -f "$OPENCMU_STATE/lock/pid"
+      rmdir "$OPENCMU_STATE/lock" 2>/dev/null || true
+    fi
+  fi
+  exit 1
+}
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "missing command: $1"
