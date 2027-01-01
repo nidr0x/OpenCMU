@@ -1895,4 +1895,74 @@ grep -q '^TWEAKS="00-example"$' "$FAKE22/data/opencmu/state/receipt.env" ||
 sh "$DASH_PAY/install.sh" --usb "$DASH_PAY" --root "$FAKE22" --apply --rollback >/dev/null
 pass "--profile loads settings and respects CLI overrides"
 
+# 22. PR 1 safety & durability checks:
+#     dry-run preflight, root-relative portable backups, backup .sha256 verify,
+#     secret file mode 600, and --auto-rollback.
+FAKE23="$TMP/root23"
+make_root "$FAKE23"
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE23" \
+     --tweaks "61-keep-cluster-compass" >/dev/null 2>&1; then
+  fail "dry-run did not reject missing TWEAK_REQUIRES"
+fi
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE23" \
+     --tweaks "61-keep-cluster-compass 60-startup-hook" >/dev/null 2>&1; then
+  fail "dry-run did not reject out-of-order TWEAK_REQUIRES"
+fi
+TAMPER_PAY="$TMP/tamper-dry-usb"
+sh "$ROOT_DIR/builder/build-usb.sh" "$TAMPER_PAY" >/dev/null
+printf '\n# tampered\n' >> "$TAMPER_PAY/tweaks/00-example/apply.sh"
+if sh "$TAMPER_PAY/install.sh" --usb "$TAMPER_PAY" --root "$FAKE23" >/dev/null 2>&1; then
+  fail "dry-run did not reject tampered SHA256SUMS"
+fi
+pass "dry-run enforces preflight and checksums"
+
+# Root-relative backups and BACKUP_REL portability across moved roots.
+FAKE24="$TMP/root24-orig"
+make_root "$FAKE24"
+mkdir -p "$FAKE24/jci/sm"
+printf 'stock-sm\n' > "$FAKE24/jci/sm/sm.conf"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE24" --apply --tweaks "00-example" >/dev/null
+. "$FAKE24/data/opencmu/state/receipt.env"
+[ -n "${BACKUP_REL:-}" ] || fail "receipt.env missing BACKUP_REL"
+[ -f "$BACKUP_DIR/.created" ] || fail "missing .created in backup"
+grep -qx 'data/opencmu/example-marker.txt' "$BACKUP_DIR/.created" ||
+  fail ".created did not store root-relative path"
+FAKE24_MOVED="$TMP/root24-moved"
+mv "$FAKE24" "$FAKE24_MOVED"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE24_MOVED" --verify >/dev/null ||
+  fail "--verify failed after moving root (BACKUP_REL portability)"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE24_MOVED" --apply --rollback >/dev/null ||
+  fail "--rollback failed after moving root (BACKUP_REL portability)"
+[ ! -e "$FAKE24_MOVED/data/opencmu/example-marker.txt" ] ||
+  fail "portable rollback left marker behind"
+pass "root-relative backups and BACKUP_REL are portable"
+
+# --verify detects corrupted backup file via .sha256.
+FAKE25="$TMP/root25"
+make_root "$FAKE25"
+mkdir -p "$FAKE25/jci/gui/apps/system/js"
+printf 'var systemApp = function () {};\n' > "$FAKE25/jci/gui/apps/system/js/systemApp.js"
+OPENCMU_AUDIO_ORDER="BTAudio,USB_A" sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE25" --apply --experimental \
+  --tweaks "38-order-audio-sources" >/dev/null
+. "$FAKE25/data/opencmu/state/receipt.env"
+[ -f "$BACKUP_DIR/.sha256" ] || fail "backup did not write .sha256 manifest"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE25" --verify >/dev/null
+printf 'corrupted\n' >> "$BACKUP_DIR/jci/gui/apps/system/js/systemApp.js"
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE25" --verify >/dev/null 2>&1; then
+  fail "--verify passed after corrupting a backup file"
+fi
+pass "--verify detects corrupted backup via .sha256"
+
+# --auto-rollback reverts partial install and clears receipt on tweak failure.
+FAKE26="$TMP/root26"
+make_root "$FAKE26"
+if sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE26" \
+     --apply --auto-rollback --tweaks "00-example 70-fail" >/dev/null 2>&1; then
+  fail "--auto-rollback install reported success"
+fi
+[ ! -e "$FAKE26/data/opencmu/example-marker.txt" ] || fail "--auto-rollback left 00-example"
+[ ! -e "$FAKE26/data/opencmu/test-70.txt" ] || fail "--auto-rollback left 70-fail"
+[ ! -f "$FAKE26/data/opencmu/state/receipt.env" ] || fail "--auto-rollback left receipt.env"
+pass "--auto-rollback reverts partial installs"
+
 printf '\nall tests passed\n'
