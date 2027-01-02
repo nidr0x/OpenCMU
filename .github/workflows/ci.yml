@@ -35,3 +35,20 @@ jobs:
           sh builder/verify-usb.sh dist/opencmu-usb
           # The tweak count is not hardcoded: it is the number of tweaks in the tree.
           [ "$(sh installer/install.sh --usb . --root /nonexistent --list | grep -c .)" = "$(find tweaks -name tweak.env | wc -l | tr -d ' ')" ]
+
+  test-busybox:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install BusyBox
+        run: sudo apt-get update -y && sudo apt-get install -y busybox
+
+      - name: Run smoke tests under BusyBox ash and applets
+        run: |
+          BB=$(command -v busybox)
+          mkdir -p /tmp/bb-bin
+          for app in sh awk sed grep find tr wc cut head tail sort uniq cmp diff mktemp cp mv rm mkdir rmdir chmod cat date df sync dirname basename sleep kill printf test "["; do
+            ln -sf "$BB" "/tmp/bb-bin/$app"
+          done
+          PATH="/tmp/bb-bin:$PATH" busybox sh tests/smoke.sh
