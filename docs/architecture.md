@@ -26,9 +26,10 @@ USB root
 ├── install.sh            argument parsing, firmware guard, receipt, rollback
 ├── manifest.env          schema, version, firmware range, default tweaks
 ├── lib/
-│   ├── common.sh         logging, version compare, backup, atomic write
-│   ├── manifest.sh       manifest loading and JCI_SW_VER guard
-│   └── tweaks.sh         tweak discovery, apply, rollback
+│   ├── common.sh         logging, version compare, root-relative backup, atomic write
+│   ├── manifest.sh       manifest loading, JCI_SW_VER guard, SHA256SUMS verification
+│   ├── patch.sh          anchored text/config/SM patching helpers
+│   └── tweaks.sh         tweak discovery, preflight, apply, rollback
 ├── tweaks/<id>/
 │   ├── tweak.env         name, risk, description, experimental flag
 │   ├── apply.sh          sourced by the installer
@@ -43,13 +44,23 @@ USB root
 2. `install.sh` loads `manifest.env` and validates the schema.
 3. `check_firmware` reads `/jci/version.ini` and compares `JCI_SW_VER` with
    `FIRMWARE_MIN` and `FIRMWARE_MAX`.
-4. Without `--apply`, each selected tweak is only named; nothing is written.
+4. Without `--apply`, `install.sh` still runs `preflight_tweak` (including
+   `TWEAK_REQUIRES` order and presence) and `verify_payload_hashes`, then prints
+   the plan without writing.
 5. With `--apply`, `ensure_state` creates the state and backup directories and
-   checks free space.
+   checks free space on both root and `/data`.
 6. Each tweak is sourced in a subshell with `set -eu`. A non-zero exit aborts
-   the install immediately.
-7. `write_receipt` stores `receipt.env` and `receipt.json`, and the applied ids
-   are appended to `installed.list`.
+   the install (or triggers automatic rollback when `--auto-rollback` is set).
+7. `write_receipt` stores `receipt.env` and `receipt.json` (including
+   `BACKUP_REL`), syncs them before rename, and syncs `installed.list` after
+   journaling each tweak id.
+8. Inspection and maintenance modes (`--status`, `--verify`, `--diff`,
+   `--prune-backups`) read or manage the recorded state. `--verify` also
+   validates backed-up files against `.sha256`.
+9. When `bootstrap.sh` runs without arguments and `opencmu.profile` exists on
+   the USB root, it loads that profile and only applies (with `--auto-rollback`)
+   if `OPENCMU_AUTO_APPLY=1`. On writable USB media it copies `install.log` and
+   `receipt.json` to `opencmu-logs/`.
 
 ## State layout
 
@@ -59,8 +70,10 @@ USB root
 │   ├── installed.list    started tweak ids, in order (journal)
 │   ├── receipt.env       shell-readable install record
 │   └── receipt.json      dashboard-readable install record
-├── backups/<timestamp>-<pid>/<absolute path without leading slash>
-└── logs/install.log      reserved
+├── backups/<timestamp>-<pid>/<path relative to OPENCMU_ROOT>
+│   ├── .created          root-relative list of files created by this run
+│   └── .sha256           SHA-256 digests of original backed-up files
+└── logs/install.log      active installer log (appended during --apply / --rollback)
 ```
 
 Backups keep the original file mode with `cp -p`. A `.created` marker inside a

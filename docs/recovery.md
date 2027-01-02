@@ -48,18 +48,17 @@ before the install; those should be removed.
 
 ## 4. If the unit boots but a tweak misbehaves
 
-1. Run `--rollback` with `--apply`.
-2. Confirm the receipt is gone and the touched files match the backup.
-3. Re-run the dry-run plan before trying anything else.
+1. Inspect the active state with `--verify` and `--diff`.
+2. Run `--rollback` with `--apply`.
+3. Confirm the receipt is gone and the touched files match the backup.
+4. Re-run the dry-run plan before trying anything else.
 
 ## 5. Logs and evidence
 
-`/data/opencmu/logs/install.log` is reserved for installer output. Until the
-installer writes to it, capture the console output yourself:
-
-```sh
-sh install.sh --apply 2>&1 | tee /data/opencmu/logs/install.log
-```
+During `--apply` and `--rollback`, the installer appends to
+`/data/opencmu/logs/install.log`. When launched through `bootstrap.sh` on a
+writable USB drive, it also copies `install.log` and `receipt.json` into
+`opencmu-logs/` on the USB root.
 
 When reporting a problem, include the firmware version, the tweak ids, the
 receipt, and the exact command line. Do not include VINs, tokens, or personal

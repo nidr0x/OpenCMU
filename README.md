@@ -307,9 +307,13 @@ Keep the original USB: rollback needs the same `tweaks/<id>/rollback.sh` files.
 | `--tweaks "A B"` | Space-separated tweak ids. Defaults to `DEFAULT_TWEAKS`. |
 | `--profile PATH` | Load `TWEAKS`, `EXPERIMENTAL`, and `OPENCMU_*` variables from a profile file. |
 | `--status` | Show current install state and exit. |
-| `--verify` | Verify the last install's receipt, backup, and files. |
+| `--verify` | Verify the last install's receipt, backup (including `.sha256`), and files. |
+| `--diff` | Print unified diffs between the active backup and current target files, plus created paths. |
+| `--prune-backups` | Remove old backup directories (keeps newest `--keep N` and the active backup). Dry-run by default. |
+| `--keep N` | Number of recent backups to retain with `--prune-backups` (default: `3`). |
 | `--list` | List available tweaks and exit. |
 | `--experimental` | Allow tweaks marked `TWEAK_EXPERIMENTAL=1`. |
+| `--auto-rollback` | Roll back automatically if a tweak fails during `--apply`. |
 | `--force` | Allow a missing `/jci/version.ini`. Bench roots only. |
 | `-h`, `--help` | Show help. |
 
@@ -490,9 +494,11 @@ Requirements:
 - Python 3 for the experimental `.up` builder
 
 ```sh
-make test    # smoke tests against a fake root
-make dist    # USB payload + experimental .up
-make clean   # remove dist/
+make test                          # all smoke suites against a fake root
+sh tests/smoke.sh 01-core 03-ops   # run selected smoke suites
+make lint                          # shellcheck, Python AST, ES5, and metadata checks
+make dist                          # USB payload + experimental .up
+make clean                         # remove dist/
 ```
 
 `make dist` builds the USB payload, verifies `SHA256SUMS`, and then builds the
