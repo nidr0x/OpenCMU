@@ -25,6 +25,9 @@ PROFILE=""
 LIST=0
 STATUS=0
 VERIFY=0
+DIFF=0
+PRUNE_BACKUPS=0
+KEEP_BACKUPS=3
 
 usage() {
   cat <<'EOF'
@@ -39,6 +42,9 @@ usage: install.sh [options]
   --profile PATH      load tweaks and OPENCMU_* variables from a profile file
   --status            show current install state and exit
   --verify            verify the last install's receipt, backup, and files
+  --diff              show diff between active backup and current target files
+  --prune-backups     remove old backup directories (keeps newest --keep N and active)
+  --keep N            number of recent backups to keep with --prune-backups (default: 3)
   --list              list available tweaks and exit
   --experimental      allow tweaks marked TWEAK_EXPERIMENTAL=1
   --auto-rollback     roll back automatically if a tweak fails during --apply
@@ -67,6 +73,9 @@ while [ $# -gt 0 ]; do
     --profile)      need_value "$@"; PROFILE=$2; shift 2 ;;
     --status)       STATUS=1; shift ;;
     --verify)       VERIFY=1; shift ;;
+    --diff)         DIFF=1; shift ;;
+    --prune-backups) PRUNE_BACKUPS=1; shift ;;
+    --keep)         need_value "$@"; KEEP_BACKUPS=$2; shift 2 ;;
     --list)         LIST=1; shift ;;
     --experimental) EXPERIMENTAL=1; CLI_EXPERIMENTAL=1; shift ;;
     --auto-rollback) AUTO_ROLLBACK=1; CLI_AUTO_ROLLBACK=1; shift ;;
@@ -349,6 +358,94 @@ do_verify() {
   return 0
 }
 
+do_diff() {
+  [ -f "$OPENCMU_STATE/receipt.env" ] || die "no receipt; nothing to diff"
+  # shellcheck disable=SC1090
+  . "$OPENCMU_STATE/receipt.env"
+  resolve_backup_dir || die "backup directory missing: ${BACKUP_DIR:-${BACKUP_REL:-none}}"
+
+  if [ -f "$BACKUP_DIR/.created" ]; then
+    while IFS= read -r _cp || [ -n "$_cp" ]; do
+      [ -n "$_cp" ] || continue
+      printf 'created: /%s\n' "${_cp#/}"
+    done < "$BACKUP_DIR/.created"
+  fi
+
+  _dtmp=$(mktemp "${TMPDIR:-/tmp}/opencmu-diff.XXXXXX")
+  find "$BACKUP_DIR" -type f ! -name .created ! -name .sha256 | LC_ALL=C sort > "$_dtmp"
+  while IFS= read -r _bf; do
+    [ -n "$_bf" ] || continue
+    _drel=${_bf#"$BACKUP_DIR/"}
+    _dtarget="${OPENCMU_ROOT%/}/$_drel"
+    if [ ! -e "$_dtarget" ]; then
+      printf 'missing: /%s\n' "$_drel"
+      continue
+    fi
+    set +e
+    diff -u "$_bf" "$_dtarget"
+    set -e
+  done < "$_dtmp"
+  rm -f "$_dtmp"
+  return 0
+}
+
+do_prune_backups() {
+  case "$KEEP_BACKUPS" in
+    ''|*[!0-9]*|0) die "--keep must be a positive integer: $KEEP_BACKUPS" ;;
+  esac
+
+  _pb_base="$OPENCMU_ROOT/data/opencmu/backups"
+  if [ ! -d "$_pb_base" ]; then
+    log "prune-backups: no backups directory"
+    return 0
+  fi
+
+  _pb_active=""
+  if [ -f "$OPENCMU_STATE/receipt.env" ]; then
+    # shellcheck disable=SC1090
+    . "$OPENCMU_STATE/receipt.env"
+    if resolve_backup_dir; then
+      _pb_active=$(basename "$BACKUP_DIR")
+    fi
+  fi
+
+  _pb_list=$(mktemp "${TMPDIR:-/tmp}/opencmu-prune.XXXXXX")
+  find "$_pb_base" -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort -r > "$_pb_list"
+
+  _pb_kept=0
+  _pb_removed=0
+  [ "$DRY_RUN" -eq 0 ] && acquire_lock
+  while IFS= read -r _pd; do
+    [ -n "$_pd" ] || continue
+    _pname=$(basename "$_pd")
+    if [ -n "$_pb_active" ] && [ "$_pname" = "$_pb_active" ]; then
+      log "keep (active): $_pname"
+      continue
+    fi
+    if [ "$_pb_kept" -lt "$KEEP_BACKUPS" ]; then
+      _pb_kept=$((_pb_kept + 1))
+      log "keep: $_pname"
+      continue
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      log "would prune: $_pname"
+    else
+      rm -rf "$_pd"
+      log "pruned: $_pname"
+    fi
+    _pb_removed=$((_pb_removed + 1))
+  done < "$_pb_list"
+  rm -f "$_pb_list"
+  [ "$DRY_RUN" -eq 0 ] && release_lock
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    log "prune-backups dry-run complete ($((_pb_removed)) would be removed)"
+  else
+    log "prune-backups complete ($((_pb_removed)) removed)"
+  fi
+  return 0
+}
+
 do_rollback() {
   [ -f "$OPENCMU_STATE/receipt.env" ] || die "no receipt; cannot rollback automatically"
   . "$OPENCMU_STATE/receipt.env"
@@ -411,6 +508,16 @@ main() {
 
   if [ "$VERIFY" -eq 1 ]; then
     do_verify
+    return 0
+  fi
+
+  if [ "$DIFF" -eq 1 ]; then
+    do_diff
+    return 0
+  fi
+
+  if [ "$PRUNE_BACKUPS" -eq 1 ]; then
+    do_prune_backups
     return 0
   fi
 

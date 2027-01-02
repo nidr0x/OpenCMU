@@ -1965,4 +1965,53 @@ fi
 [ ! -f "$FAKE26/data/opencmu/state/receipt.env" ] || fail "--auto-rollback left receipt.env"
 pass "--auto-rollback reverts partial installs"
 
+# 23. PR 2 operational features: --diff, --prune-backups, and bootstrap.sh.
+FAKE27="$TMP/root27"
+make_root "$FAKE27"
+mkdir -p "$FAKE27/jci/gui/apps/system/js"
+printf 'var systemApp = function () {};\n' > "$FAKE27/jci/gui/apps/system/js/systemApp.js"
+OPENCMU_AUDIO_ORDER="BTAudio,USB_A" sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE27" \
+  --apply --experimental --tweaks "00-example 38-order-audio-sources" >/dev/null
+diff_out=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE27" --diff)
+printf '%s\n' "$diff_out" | grep -q 'created: /data/opencmu/example-marker.txt' ||
+  fail "--diff did not list created file"
+printf '%s\n' "$diff_out" | grep -q '+.*preferredAudioSourceIds = "BTAudio,USB_A"' ||
+  fail "--diff did not show unified diff for modified file"
+pass "--diff shows modified and created files"
+
+# --prune-backups keeps active backup and newest N backups.
+mkdir -p "$FAKE27/data/opencmu/backups/20200101-000001-1" \
+         "$FAKE27/data/opencmu/backups/20200101-000002-1" \
+         "$FAKE27/data/opencmu/backups/20200101-000003-1" \
+         "$FAKE27/data/opencmu/backups/20200101-000004-1"
+prune_dry=$(sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE27" --prune-backups --keep 2)
+printf '%s\n' "$prune_dry" | grep -q 'would prune: 20200101-000001-1' ||
+  fail "--prune-backups dry-run did not plan oldest backup"
+[ -d "$FAKE27/data/opencmu/backups/20200101-000001-1" ] ||
+  fail "--prune-backups dry-run deleted a backup"
+sh "$PAYLOAD/install.sh" --usb "$PAYLOAD" --root "$FAKE27" --prune-backups --keep 2 --apply >/dev/null
+[ ! -d "$FAKE27/data/opencmu/backups/20200101-000001-1" ] ||
+  fail "--prune-backups did not delete oldest backup"
+[ ! -d "$FAKE27/data/opencmu/backups/20200101-000002-1" ] ||
+  fail "--prune-backups did not delete second oldest backup"
+[ -d "$FAKE27/data/opencmu/backups/20200101-000003-1" ] ||
+  fail "--prune-backups deleted a backup within --keep"
+[ -d "$FAKE27/data/opencmu/backups/20200101-000004-1" ] ||
+  fail "--prune-backups deleted a backup within --keep"
+. "$FAKE27/data/opencmu/state/receipt.env"
+[ -d "$BACKUP_DIR" ] || fail "--prune-backups deleted the active backup"
+pass "--prune-backups respects dry-run, --keep, and active backup"
+
+# bootstrap.sh exports install.log and receipt.json when USB is writable.
+BOOT_PAY="$TMP/boot-usb"
+sh "$ROOT_DIR/builder/build-usb.sh" "$BOOT_PAY" >/dev/null
+FAKE28="$TMP/root28"
+make_root "$FAKE28"
+sh "$BOOT_PAY/bootstrap.sh" --root "$FAKE28" --apply >/dev/null
+[ -f "$BOOT_PAY/opencmu-logs/install.log" ] ||
+  fail "bootstrap.sh did not export install.log"
+[ -f "$BOOT_PAY/opencmu-logs/receipt.json" ] ||
+  fail "bootstrap.sh did not export receipt.json"
+pass "bootstrap.sh exports logs to writable USB"
+
 printf '\nall tests passed\n'
