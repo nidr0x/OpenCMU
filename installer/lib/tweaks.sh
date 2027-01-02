@@ -59,7 +59,11 @@ preflight_tweak() {
   . "$dir/tweak.env"
 
   if [ "${TWEAK_EXPERIMENTAL:-0}" = "1" ] && [ "${OPENCMU_ENABLE_EXPERIMENTAL:-0}" != "1" ]; then
-    die "experimental tweak requires --experimental: $id"
+    if [ "${OPENCMU_DRY_RUN:-1}" = "1" ]; then
+      warn "experimental tweak skipped without --experimental: $id"
+    else
+      die "experimental tweak requires --experimental: $id"
+    fi
   fi
 
   if [ -n "${TWEAK_REQUIRES:-}" ]; then
@@ -101,13 +105,20 @@ apply_tweak() {
 
   log "applying: $id - ${TWEAK_NAME:-$id}"
   printf '%s\n' "$id" >> "$OPENCMU_STATE/installed.list"
+  sync "$OPENCMU_STATE/installed.list" 2>/dev/null || sync
   # The subshell runs outside any || context: errexit inside it must stay
   # effective, so the exit code is captured here and checked afterwards.
   set +e
   ( set -eu; . "$dir/apply.sh" )
   tweak_rc=$?
   set -e
-  [ "$tweak_rc" -eq 0 ] || die "tweak failed: $id (recorded for rollback)"
+  if [ "$tweak_rc" -ne 0 ]; then
+    if [ "${OPENCMU_AUTO_ROLLBACK:-0}" = "1" ]; then
+      warn "tweak failed: $id (auto-rollback requested)"
+      return "$tweak_rc"
+    fi
+    die "tweak failed: $id (recorded for rollback)"
+  fi
 }
 
 rollback_tweak() {

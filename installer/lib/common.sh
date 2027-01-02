@@ -62,12 +62,25 @@ reverse_file() {
   awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }' "$1"
 }
 
+# _rel_to_root PATH -> PATH relative to OPENCMU_ROOT without a leading slash.
+_rel_to_root() {
+  _rt_path=$1
+  _rt_root=${OPENCMU_ROOT:-/}
+  _rt_root=${_rt_root%/}
+  if [ -n "$_rt_root" ]; then
+    case "$_rt_path" in
+      "$_rt_root"/*) _rt_path=${_rt_path#"$_rt_root"} ;;
+    esac
+  fi
+  printf '%s\n' "${_rt_path#/}"
+}
+
 # backup_file PATH -> copies PATH under OPENCMU_BACKUP and prints the backup path
 backup_file() {
   path=$1
   [ -e "$path" ] || return 0
   [ -L "$path" ] && die "refusing to back up through symlink: $path"
-  rel=${path#"/"}
+  rel=$(_rel_to_root "$path")
   dest="$OPENCMU_BACKUP/$rel"
   # First backup wins: a tweak that patches the same file twice must roll back
   # to the pre-install content, not to an intermediate state.
@@ -77,6 +90,9 @@ backup_file() {
   fi
   mkdir -p "$(dirname "$dest")"
   cp -p "$path" "$dest"
+  _bf_hash=$(sha256_file "$dest")
+  printf '%s  %s\n' "$_bf_hash" "$rel" >> "$OPENCMU_BACKUP/.sha256"
+  sync "$OPENCMU_BACKUP/.sha256" 2>/dev/null || sync
   printf '%s\n' "$dest"
 }
 
@@ -84,8 +100,11 @@ backup_file() {
 restore_file() {
   path=$1
   [ -L "$path" ] && die "refusing to restore through symlink: $path"
-  rel=${path#"/"}
+  rel=$(_rel_to_root "$path")
   src="$OPENCMU_BACKUP/$rel"
+  if [ ! -f "$src" ] && [ -f "$OPENCMU_BACKUP/${path#/}" ]; then
+    src="$OPENCMU_BACKUP/${path#/}"
+  fi
   [ -f "$src" ] || { warn "no backup for $path"; return 1; }
   mkdir -p "$(dirname "$path")"
   cp -p "$src" "$path"
@@ -96,17 +115,20 @@ record_created() {
   path=$1
   [ -e "$path" ] && return 0
   mkdir -p "$OPENCMU_BACKUP"
-  printf '%s\n' "$path" >> "$OPENCMU_BACKUP/.created"
+  rel=$(_rel_to_root "$path")
+  printf '%s\n' "$rel" >> "$OPENCMU_BACKUP/.created"
+  sync "$OPENCMU_BACKUP/.created" 2>/dev/null || sync
 }
 
 # rollback_path PATH -> restore from backup, or remove a file this run created
 rollback_path() {
   path=$1
-  rel=${path#"/"}
-  if [ -f "$OPENCMU_BACKUP/$rel" ]; then
+  rel=$(_rel_to_root "$path")
+  if [ -f "$OPENCMU_BACKUP/$rel" ] || [ -f "$OPENCMU_BACKUP/${path#/}" ]; then
     restore_file "$path" || return 1
     log "restored $path"
-  elif grep -qxF "$path" "$OPENCMU_BACKUP/.created" 2>/dev/null; then
+  elif grep -qxF "$rel" "$OPENCMU_BACKUP/.created" 2>/dev/null || \
+       grep -qxF "$path" "$OPENCMU_BACKUP/.created" 2>/dev/null; then
     rm -f "$path"
     log "removed $path"
   else
@@ -114,16 +136,21 @@ rollback_path() {
   fi
 }
 
-# atomic_write DEST CONTENT_FILE
+# atomic_write DEST CONTENT_FILE [MODE]
 atomic_write() {
   dest=$1
   src=$2
+  mode=${3:-}
   [ -L "$dest" ] && die "refusing to write through symlink: $dest"
   [ -f "$src" ] || die "content file not found: $src"
   mkdir -p "$(dirname "$dest")"
   tmp="$dest.opencmu-tmp.$$"
   trap 'rm -f "$tmp"' EXIT HUP INT TERM
-  if [ -f "$dest" ]; then
+  if [ -n "$mode" ]; then
+    ( umask 077; : > "$tmp" )
+    chmod "$mode" "$tmp"
+    cat "$src" > "$tmp"
+  elif [ -f "$dest" ]; then
     cp -p "$dest" "$tmp"
     cat "$src" > "$tmp"
   else

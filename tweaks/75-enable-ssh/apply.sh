@@ -28,10 +28,8 @@ mkdir -p "$(dirname "$keys")" || die "cannot create $(dirname "$keys")"
 chmod 700 "$(dirname "$keys")" 2>/dev/null || true
 record_created "$keys"
 backup_file "$keys" >/dev/null || die "backup failed: $keys"
-printf '%s\n' "$key" > "$keys.opencmu-new.$$" || die "cannot write $keys"
-chmod 600 "$keys.opencmu-new.$$"
-atomic_write "$keys" "$keys.opencmu-new.$$"
-chmod 600 "$keys"
+( umask 077; printf '%s\n' "$key" > "$keys.opencmu-new.$$" ) || die "cannot write $keys"
+atomic_write "$keys" "$keys.opencmu-new.$$" 600
 rm -f "$keys.opencmu-new.$$"
 log "installed authorized key: $keys"
 

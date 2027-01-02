@@ -49,7 +49,8 @@ mkdir -p "$(dirname "$conf")" || die "cannot create $(dirname "$conf")"
 chmod 700 "$(dirname "$conf")" 2>/dev/null || true
 record_created "$conf"
 backup_file "$conf" >/dev/null || die "backup failed: $conf"
-{
+(
+  umask 077
   printf "WIFI_IFACE='%s'\n" "$(quote_sh "$iface")"
   printf "WIFI_SSID='%s'\n" "$(quote_sh "$ssid")"
   printf "WIFI_PSK='%s'\n" "$(quote_sh "$psk")"
@@ -58,9 +59,8 @@ backup_file "$conf" >/dev/null || die "backup failed: $conf"
   printf "WIFI_STATIC_IP='%s'\n" "$(quote_sh "$static")"
   printf "WIFI_NETMASK='%s'\n" "$(quote_sh "$netmask")"
   printf "WIFI_GATEWAY='%s'\n" "$(quote_sh "$gateway")"
-} > "$conf.opencmu-new.$$" || { rm -f "$conf.opencmu-new.$$"; die "cannot write $conf"; }
-atomic_write "$conf" "$conf.opencmu-new.$$"
-chmod 600 "$conf"
+) > "$conf.opencmu-new.$$" || { rm -f "$conf.opencmu-new.$$"; die "cannot write $conf"; }
+atomic_write "$conf" "$conf.opencmu-new.$$" 600
 rm -f "$conf.opencmu-new.$$"
 log "wrote Wi-Fi client config: $conf"
 
@@ -69,7 +69,8 @@ mkdir -p "$(dirname "$wpa")" || die "cannot create $(dirname "$wpa")"
 chmod 700 "$(dirname "$wpa")" 2>/dev/null || true
 record_created "$wpa"
 backup_file "$wpa" >/dev/null || die "backup failed: $wpa"
-{
+(
+  umask 077
   printf 'ctrl_interface=/var/run/wpa_supplicant\n'
   printf 'ap_scan=1\n\n'
   printf 'network={\n'
@@ -78,9 +79,8 @@ backup_file "$wpa" >/dev/null || die "backup failed: $wpa"
   printf '    key_mgmt=WPA-PSK\n'
   printf '    scan_ssid=1\n'
   printf '}\n'
-} > "$wpa.opencmu-new.$$" || { rm -f "$wpa.opencmu-new.$$"; die "cannot write $wpa"; }
-atomic_write "$wpa" "$wpa.opencmu-new.$$"
-chmod 600 "$wpa"
+) > "$wpa.opencmu-new.$$" || { rm -f "$wpa.opencmu-new.$$"; die "cannot write $wpa"; }
+atomic_write "$wpa" "$wpa.opencmu-new.$$" 600
 rm -f "$wpa.opencmu-new.$$"
 log "wrote wpa_supplicant config: $wpa"
 
