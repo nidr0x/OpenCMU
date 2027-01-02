@@ -35,7 +35,7 @@ cp -R "$ROOT_DIR/tweaks" "$DIST/tweaks"
 cp -R "$ROOT_DIR/app" "$DIST/app"
 
 # Never ship per-user tweak configuration.
-find "$DIST/tweaks" -name tweak.local.env -delete
+find "$DIST/tweaks" -name tweak.local.env -exec rm -f {} +
 
 # The updater looks for this marker on the USB root.
 : > "$DIST/jci-autoupdate"
