@@ -26,13 +26,15 @@ tweak behaves correctly on your firmware, region, or hardware revision.
 
 | Risk | Meaning |
 | --- | --- |
-| `low` | Writes only under `/data/opencmu`. Cannot affect the UI. |
+| `low` | Markers under `/data/opencmu` or small reversible UI/config patches. |
 | `medium` | Changes a user-space config file with a tested rollback. |
-| `high` | Replaces a system file. Wrong file or wrong firmware can break the UI. |
+| `high` | Replaces a system file or changes boot/service behavior. Wrong file or firmware can break the UI. |
 
-Experimental tweaks (`TWEAK_EXPERIMENTAL=1`) are skipped unless `--experimental`
-is passed, and they still require a per-tweak `tweak.local.env`. They ship no
-patch of their own.
+Experimental tweaks (`TWEAK_EXPERIMENTAL=1`) are skipped in dry-run and rejected
+in `--apply` unless `--experimental` is passed. Replacement templates (`90-*`
+and `91-*`) also require a per-tweak `tweak.local.env` and ship no patch of
+their own; other experimental tweaks require their documented `OPENCMU_*`
+inputs.
 
 ## What OpenCMU never does
 
